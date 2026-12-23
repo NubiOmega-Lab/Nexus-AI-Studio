@@ -23,7 +23,8 @@ fn migrations_are_repeatable_and_foreign_keys_are_enforced() {
         vec![
             "0001_initial_schema.sql",
             "0002_recovery.sql",
-            "0003_media_assets.sql"
+            "0003_media_assets.sql",
+            "0004_timeline_engine.sql"
         ]
     );
     let second = db.migrate().unwrap();

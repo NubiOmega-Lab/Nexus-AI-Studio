@@ -6,6 +6,7 @@ pub mod models;
 pub mod path_policy;
 pub mod process;
 pub mod timeline;
+pub mod timeline_store;
 
 use std::sync::{Arc, Mutex};
 
