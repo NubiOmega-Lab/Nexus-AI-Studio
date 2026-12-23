@@ -35,6 +35,11 @@ jobs:
         run: npm run rust:fmt
       - name: Rust clippy
         run: npm run rust:clippy
+      - name: Install FFmpeg
+        run: |
+          choco install ffmpeg -y --no-progress
+          ffmpeg -version
+          ffprobe -version
       - name: Rust unit tests
         run: npm run rust:test
       - name: Tauri desktop build
