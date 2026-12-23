@@ -1,9 +1,17 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useReducer, type Dispatch, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useReducer, useRef, type Dispatch, type ReactNode } from 'react';
 import { createDemoState, createEmptyState, initialState } from '../data/fixtures';
 import type { ModuleId } from '../config/navigation';
 import { isTauriRuntime, normalizeNativeError } from '../services/bridge';
 import { mapNativeProject, projectService } from '../services/projectService';
-import type { AppState, Asset, Clip, Project, RenderJob, Toast, TimelineState } from '../types/domain';
+import {
+  TimelineServiceError,
+  mapSnapshotToUiTimeline,
+  timelineService,
+  type EffectType,
+  type TimelineApplyOutcome,
+  type TransitionType,
+} from '../services/timelineService';
+import type { AppState, Asset, Clip, Project, RenderJob, Toast, TimelineState, TrackKind } from '../types/domain';
 
 export type Action =
   | { type: 'nav/select'; module: ModuleId }
@@ -26,6 +34,14 @@ export type Action =
   | { type: 'timeline/addAsset'; assetId: string }
   | { type: 'timeline/undo' }
   | { type: 'timeline/redo' }
+  | { type: 'timeline/createTrack'; kind: TrackKind; name?: string }
+  | { type: 'timeline/setVolume'; clipId: string; volume: number }
+  | { type: 'timeline/setTransform'; clipId: string; transform: Clip['transform'] }
+  | { type: 'timeline/addEffect'; clipId: string; effectType: EffectType; intensity?: number }
+  | { type: 'timeline/addTransition'; leftClipId: string; rightClipId: string; transitionType: TransitionType; durationTicks: number }
+  | { type: 'timeline/nativeSnapshot'; timeline: TimelineState }
+  | { type: 'timeline/nativePending'; pending: boolean }
+  | { type: 'timeline/nativeRollback'; timeline: TimelineState; message: string }
   | { type: 'templates/select'; templateId: string }
   | { type: 'templates/use'; templateId: string }
   | { type: 'templates/duplicate'; templateId: string }
@@ -202,13 +218,16 @@ export function reducer(state: AppState, action: Action): AppState {
     case 'timeline/addText': {
       const text = action.text.trim();
       if (!text) return state;
-      const clip: Clip = { id: nextId('clip'), trackId: 'tr-t1', name: `Title: ${text}`, kind: 'text', startTick: Math.max(0, action.startTick), durationTicks: 5 * state.timeline.fps, sourceInTick: 0, label: text };
+      const textTrack = state.timeline.tracks.find((t) => t.kind === 'text');
+      const clip: Clip = { id: nextId('clip'), trackId: textTrack?.id ?? 'tr-t1', name: `Title: ${text}`, kind: 'text', startTick: Math.max(0, action.startTick), durationTicks: 5 * state.timeline.fps, sourceInTick: 0, label: text };
       return { ...state, timeline: commitTimeline(state, [...state.timeline.clips, clip], clip.id), activity: log(state, 'Editor', `Added title '${text}'`, 'success') };
     }
     case 'timeline/addAsset': {
       const asset = state.assets.find((a) => a.id === action.assetId);
       if (!asset) return state;
-      const trackId = asset.kind === 'audio' ? 'tr-a1' : asset.kind === 'image' ? 'tr-v2' : 'tr-v1';
+      const wantedKind = asset.kind === 'audio' ? 'audio' : asset.kind === 'image' ? 'overlay' : 'video';
+      const trackId = state.timeline.tracks.find((t) => t.kind === wantedKind)?.id
+        ?? (asset.kind === 'audio' ? 'tr-a1' : asset.kind === 'image' ? 'tr-v2' : 'tr-v1');
       const duration = Math.min(asset.durationTicks, 10 * state.timeline.fps);
       const clip: Clip = { id: nextId('clip'), trackId, assetId: asset.id, name: asset.name, kind: asset.kind === 'audio' ? 'audio' : asset.kind === 'image' ? 'overlay' : 'video', startTick: state.timeline.playheadTick, durationTicks: Math.max(state.timeline.fps, duration), sourceInTick: 0 };
       return { ...state, timeline: commitTimeline(state, [...state.timeline.clips, clip], clip.id), activity: log(state, 'Editor', `Added '${asset.name}' to timeline`, 'success') };
@@ -241,6 +260,67 @@ export function reducer(state: AppState, action: Action): AppState {
         },
       };
     }
+    case 'timeline/createTrack': {
+      const count = state.timeline.tracks.filter((t) => t.kind === action.kind).length + 1;
+      const label = { video: 'V', audio: 'A', text: 'T', overlay: 'OV' }[action.kind];
+      const track = {
+        id: nextId('trk'),
+        name: action.name?.trim() || `${label}${count} ${action.kind[0]!.toUpperCase()}${action.kind.slice(1)}`,
+        kind: action.kind,
+        muted: false,
+        locked: false,
+        height: action.kind === 'video' ? 64 : action.kind === 'audio' ? 56 : 48,
+      };
+      return {
+        ...state,
+        timeline: { ...state.timeline, tracks: [...state.timeline.tracks, track], revision: state.timeline.revision + 1 },
+        activity: log(state, 'Editor', `Created track '${track.name}'`),
+      };
+    }
+    case 'timeline/setVolume': {
+      const clip = state.timeline.clips.find((c) => c.id === action.clipId);
+      if (!clip) return state;
+      const volume = Math.min(4, Math.max(0, action.volume));
+      const clips = state.timeline.clips.map((c) => (c.id === clip.id ? { ...c, volume } : c));
+      return { ...state, timeline: commitTimeline(state, clips), activity: log(state, 'Editor', `Set volume of '${clip.name}' to ${volume.toFixed(2)}`) };
+    }
+    case 'timeline/setTransform': {
+      const clip = state.timeline.clips.find((c) => c.id === action.clipId);
+      if (!clip || !action.transform) return state;
+      const clips = state.timeline.clips.map((c) => (c.id === clip.id ? { ...c, transform: action.transform } : c));
+      return { ...state, timeline: commitTimeline(state, clips), activity: log(state, 'Editor', `Set transform of '${clip.name}'`) };
+    }
+    case 'timeline/addEffect': {
+      const clip = state.timeline.clips.find((c) => c.id === action.clipId);
+      if (!clip) return state;
+      return {
+        ...state,
+        timeline: commitTimeline(state, state.timeline.clips),
+        activity: log(state, 'Editor', `Added ${action.effectType} effect to '${clip.name}'`),
+        toasts: toast(state, `Effect '${action.effectType}' added`),
+      };
+    }
+    case 'timeline/addTransition': {
+      const left = state.timeline.clips.find((c) => c.id === action.leftClipId);
+      if (!left) return state;
+      return {
+        ...state,
+        timeline: commitTimeline(state, state.timeline.clips),
+        activity: log(state, 'Editor', `Added ${action.transitionType} transition after '${left.name}'`),
+        toasts: toast(state, `Transition '${action.transitionType}' added`),
+      };
+    }
+    case 'timeline/nativeSnapshot':
+      return { ...state, timeline: action.timeline };
+    case 'timeline/nativePending':
+      return { ...state, timeline: { ...state.timeline, pending: action.pending } };
+    case 'timeline/nativeRollback':
+      return {
+        ...state,
+        timeline: { ...action.timeline, pending: false, syncError: action.message },
+        toasts: toast(state, action.message, 'warning'),
+        activity: log(state, 'Editor', action.message, 'warning'),
+      };
     case 'templates/select':
       return { ...state, selectedTemplateId: action.templateId };
     case 'templates/use': {
@@ -416,6 +496,228 @@ export function StoreProvider({ children, seedState }: { children: ReactNode; se
   });
   const native = isTauriRuntime();
   const projectCount = state.projects.length;
+  const stateRef = useRef(state);
+  stateRef.current = state;
+  /** Serializes native timeline mutations so revisions never race. */
+  const timelineQueue = useRef<Promise<void>>(Promise.resolve());
+  const bindToken = useRef(0);
+
+  const applySnapshotToUi = useCallback((selectedClipId?: string | null) => {
+    const snapshot = timelineService.snapshot;
+    const current = stateRef.current;
+    if (!snapshot || !current.activeProjectId) return;
+    baseDispatch({
+      type: 'timeline/nativeSnapshot',
+      timeline: mapSnapshotToUiTimeline(snapshot, {
+        projectId: current.activeProjectId,
+        assetNames: new Map(current.assets.map((a) => [a.id, a.name])),
+        playheadTick: current.timeline.playheadTick,
+        zoom: current.timeline.zoom,
+        snapping: current.timeline.snapping,
+        selectedClipId: selectedClipId ?? current.timeline.selectedClipId,
+      }),
+    });
+  }, []);
+
+  /** Bind the native timeline service to a project's sequence (recovery path). */
+  const bindNativeTimeline = useCallback(async (projectId: string, sequenceId?: string) => {
+    const token = ++bindToken.current;
+    timelineService.reset();
+    try {
+      if (sequenceId) {
+        await timelineService.openSequence(sequenceId);
+      } else {
+        await timelineService.createSequence({
+          projectId, name: 'Main', width: 1920, height: 1080, fpsNum: 30, fpsDen: 1,
+        });
+      }
+      if (token !== bindToken.current) return;
+      applySnapshotToUi(null);
+    } catch (error) {
+      if (token !== bindToken.current) return;
+      const message = error instanceof TimelineServiceError
+        ? error.message
+        : 'Native timeline could not be loaded; timeline edits are paused until it recovers.';
+      baseDispatch({
+        type: 'timeline/nativeRollback',
+        timeline: { ...stateRef.current.timeline, syncState: 'native' },
+        message,
+      });
+    }
+  }, [applySnapshotToUi]);
+
+  const runNativeTimelineAction = useCallback(async (action: Action) => {
+    const before = stateRef.current;
+    const tl = before.timeline;
+    if (tl.syncState !== 'native' || !timelineService.sequenceId) {
+      baseDispatch({
+        type: 'native/error',
+        message: 'Native timeline is still loading; wait for it before editing.',
+      });
+      return;
+    }
+    const fpsDen = tl.fpsDen ?? 1;
+    const toTick = (frame: number) => Math.round(frame) * fpsDen;
+    const optimistic = action.type !== 'timeline/undo' && action.type !== 'timeline/redo';
+    if (optimistic) baseDispatch(action);
+    baseDispatch({ type: 'timeline/nativePending', pending: true });
+
+    const ensureTrack = async (kind: TrackKind): Promise<string> => {
+      const existing = timelineService.snapshot?.tracks.find((t) => t.kind === kind);
+      if (existing) return existing.track_id;
+      const count = (timelineService.snapshot?.tracks.filter((t) => t.kind === kind).length ?? 0) + 1;
+      const label = { video: 'V', audio: 'A', text: 'T', overlay: 'OV' }[kind];
+      const outcome = await timelineService.createTrack(
+        `${label}${count} ${kind[0]!.toUpperCase()}${kind.slice(1)}`,
+        kind,
+      );
+      const created = timelineService.snapshot?.tracks.find((t) => t.kind === kind);
+      if (!created) throw new Error(outcome.snapshotError ?? 'Track could not be created');
+      return created.track_id;
+    };
+
+    const clipOrThrow = (clipId: string): Clip => {
+      const clip = tl.clips.find((c) => c.id === clipId);
+      if (!clip) throw new Error('Selected clip no longer exists on the timeline');
+      if (clip.kind === 'text') {
+        throw new Error('Text items cannot be edited or deleted directly in contract v1; use Undo to remove a title.');
+      }
+      return clip;
+    };
+
+    try {
+      let outcome: TimelineApplyOutcome;
+      switch (action.type) {
+        case 'timeline/createTrack': {
+          const count = (timelineService.snapshot?.tracks.filter((t) => t.kind === action.kind).length ?? 0) + 1;
+          const label = { video: 'V', audio: 'A', text: 'T', overlay: 'OV' }[action.kind];
+          outcome = await timelineService.createTrack(
+            action.name?.trim() || `${label}${count} ${action.kind[0]!.toUpperCase()}${action.kind.slice(1)}`,
+            action.kind,
+          );
+          break;
+        }
+          break;
+        case 'timeline/toggleMute': {
+          const track = tl.tracks.find((t) => t.id === action.trackId);
+          if (!track) throw new Error('Track no longer exists');
+          outcome = await timelineService.updateTrack(track.id, { muted: !track.muted });
+          break;
+        }
+        case 'timeline/split':
+          clipOrThrow(action.clipId);
+          outcome = await timelineService.splitClip(action.clipId, toTick(action.atTick));
+          break;
+        case 'timeline/trim': {
+          const clip = clipOrThrow(action.clipId);
+          const start = clip.startTick + action.deltaStart;
+          const duration = Math.max(tl.fps, clip.durationTicks - action.deltaStart - action.deltaEnd);
+          outcome = await timelineService.trimClip(clip.id, toTick(start), toTick(duration));
+          break;
+        }
+        case 'timeline/move': {
+          const clip = clipOrThrow(action.clipId);
+          outcome = await timelineService.moveClip(clip.id, toTick(Math.max(0, clip.startTick + action.deltaTicks)));
+          break;
+        }
+        case 'timeline/delete':
+          clipOrThrow(action.clipId);
+          outcome = await timelineService.deleteClip(action.clipId);
+          break;
+        case 'timeline/addText': {
+          const trackId = await ensureTrack('text');
+          outcome = await timelineService.addText(
+            trackId,
+            action.text.trim() || 'New title',
+            toTick(Math.max(0, action.startTick)),
+            toTick(5 * tl.fps),
+          );
+          break;
+        }
+        case 'timeline/addAsset': {
+          const asset = before.assets.find((a) => a.id === action.assetId);
+          if (!asset) throw new Error('Asset is no longer in the media bin');
+          const kind: TrackKind = asset.kind === 'audio' ? 'audio' : asset.kind === 'image' ? 'overlay' : 'video';
+          const trackId = await ensureTrack(kind);
+          const fpsNumSrc = asset.sourceFpsNum ?? tl.fpsNum ?? 30;
+          const fpsDenSrc = asset.sourceFpsDen ?? fpsDen;
+          const durationSec = asset.kind === 'image' ? 5 : Math.min(asset.durationSec ?? asset.durationTicks / tl.fps, 10);
+          const sourceOut = Math.max(
+            fpsDenSrc,
+            Math.floor((durationSec * fpsNumSrc) / fpsDenSrc) * fpsDenSrc,
+          );
+          const durationFrames = Math.max(tl.fps, Math.round(durationSec * tl.fps));
+          let startFrame = tl.playheadTick;
+          const trackClips = tl.clips.filter((c) => c.trackId === trackId);
+          if (trackClips.some((c) => startFrame < c.startTick + c.durationTicks && c.startTick < startFrame + durationFrames)) {
+            startFrame = trackClips.reduce((max, c) => Math.max(max, c.startTick + c.durationTicks), 0);
+          }
+          outcome = await timelineService.insertClip({
+            track_id: trackId,
+            asset_id: asset.id,
+            timeline_start_tick: toTick(startFrame),
+            source_in_tick: 0,
+            source_out_tick: sourceOut,
+            fps_num: fpsNumSrc,
+            fps_den: fpsDenSrc,
+          });
+          break;
+        }
+        case 'timeline/setVolume':
+          clipOrThrow(action.clipId);
+          outcome = await timelineService.setVolume(action.clipId, action.volume);
+          break;
+        case 'timeline/setTransform': {
+          const clip = clipOrThrow(action.clipId);
+          outcome = await timelineService.setTransform(action.clipId, action.transform ?? clip.transform ?? {});
+          break;
+        }
+        case 'timeline/addEffect':
+          clipOrThrow(action.clipId);
+          outcome = await timelineService.addEffect(action.clipId, action.effectType, action.intensity ?? 0.5);
+          break;
+        case 'timeline/addTransition':
+          clipOrThrow(action.leftClipId);
+          clipOrThrow(action.rightClipId);
+          outcome = await timelineService.addTransition(
+            action.leftClipId,
+            action.rightClipId,
+            action.transitionType,
+            toTick(action.durationTicks),
+          );
+          break;
+        case 'timeline/undo':
+          outcome = await timelineService.undo();
+          break;
+        case 'timeline/redo':
+          outcome = await timelineService.redo();
+          break;
+        default:
+          return;
+      }
+      if (outcome.snapshot) {
+        applySnapshotToUi(outcome.generatedId ?? tl.selectedClipId);
+      } else {
+        baseDispatch({ type: 'timeline/nativePending', pending: false });
+        baseDispatch({
+          type: 'native/error',
+          message: `Edit applied at revision ${outcome.revision}, but the timeline could not refresh: ${outcome.snapshotError ?? 'unknown error'}`,
+        });
+      }
+    } catch (error) {
+      const message = error instanceof TimelineServiceError || error instanceof Error
+        ? error.message
+        : 'Timeline edit failed';
+      if (error instanceof TimelineServiceError && error.stale && timelineService.snapshot) {
+        // Reconcile from the refreshed snapshot instead of rolling back to
+        // a state another writer has already moved past.
+        applySnapshotToUi(tl.selectedClipId);
+        baseDispatch({ type: 'native/error', message });
+      } else {
+        baseDispatch({ type: 'timeline/nativeRollback', timeline: tl, message });
+      }
+    }
+  }, [applySnapshotToUi]);
 
   const dispatch = useCallback<Dispatch<Action>>((action) => {
     if (!native) {
@@ -426,23 +728,54 @@ export function StoreProvider({ children, seedState }: { children: ReactNode; se
     switch (action.type) {
       case 'project/create':
         projectService.createProject(action.name?.trim() || `Untitled Project ${projectCount + 1}`)
-          .then((rec) => baseDispatch({ type: 'native/projectUpsert', project: mapNativeProject(rec), select: true }))
+          .then(async (rec) => {
+            baseDispatch({ type: 'native/projectUpsert', project: mapNativeProject(rec), select: true });
+            await bindNativeTimeline(rec.id);
+          })
           .catch(fail);
         return;
       case 'project/open':
         projectService.openProject(action.projectId)
-          .then((bundle) => baseDispatch({ type: 'native/projectUpsert', project: mapNativeProject(bundle.project, bundle.sequences[0]), select: true }))
+          .then(async (bundle) => {
+            baseDispatch({ type: 'native/projectUpsert', project: mapNativeProject(bundle.project, bundle.sequences[0]), select: true });
+            await bindNativeTimeline(bundle.project.id, bundle.sequences[0]?.id);
+          })
           .catch(fail);
         return;
       case 'project/duplicate':
         projectService.duplicateProject(action.projectId, action.newName)
-          .then((rec) => baseDispatch({ type: 'native/projectUpsert', project: mapNativeProject(rec), select: true }))
+          .then(async (rec) => {
+            baseDispatch({ type: 'native/projectUpsert', project: mapNativeProject(rec), select: true });
+            const bundle = await projectService.openProject(rec.id).catch(() => null);
+            await bindNativeTimeline(rec.id, bundle?.sequences[0]?.id);
+          })
           .catch(fail);
         return;
       case 'project/delete':
         projectService.deleteProject(action.projectId)
-          .then(() => baseDispatch({ type: 'native/projectDelete', projectId: action.projectId }))
+          .then(() => {
+            timelineService.reset();
+            baseDispatch({ type: 'native/projectDelete', projectId: action.projectId });
+          })
           .catch(fail);
+        return;
+      case 'timeline/split':
+      case 'timeline/trim':
+      case 'timeline/move':
+      case 'timeline/delete':
+      case 'timeline/addText':
+      case 'timeline/addAsset':
+      case 'timeline/toggleMute':
+      case 'timeline/createTrack':
+      case 'timeline/setVolume':
+      case 'timeline/setTransform':
+      case 'timeline/addEffect':
+      case 'timeline/addTransition':
+      case 'timeline/undo':
+      case 'timeline/redo':
+        timelineQueue.current = timelineQueue.current
+          .then(() => runNativeTimelineAction(action))
+          .catch(() => { /* runNativeTimelineAction reports its own errors */ });
         return;
       case 'settings/update':
         baseDispatch(action);
@@ -455,14 +788,21 @@ export function StoreProvider({ children, seedState }: { children: ReactNode; se
       default:
         baseDispatch(action);
     }
-  }, [native, projectCount]);
+  }, [native, projectCount, bindNativeTimeline, runNativeTimelineAction]);
 
   useEffect(() => {
     if (!native) return;
     projectService.listProjects()
-      .then((rows) => {
+      .then(async (rows) => {
         const projects = rows.map((row) => mapNativeProject(row));
         baseDispatch({ type: 'native/hydrate', projects, activeProjectId: projects[0]?.id ?? null });
+        const first = projects[0];
+        if (first) {
+          // Reload/recovery: re-open the project and reconcile the timeline
+          // from the native pinned snapshot, not from UI memory.
+          const bundle = await projectService.openProject(first.id).catch(() => null);
+          await bindNativeTimeline(first.id, bundle?.sequences[0]?.id);
+        }
       })
       .catch(() => { /* keep current state if native load fails */ });
     projectService.getSettings()
@@ -476,7 +816,7 @@ export function StoreProvider({ children, seedState }: { children: ReactNode; se
         if (Object.keys(patch).length) baseDispatch({ type: 'native/settings', settings: patch });
       })
       .catch(() => { /* defaults remain */ });
-  }, [native]);
+  }, [native, bindNativeTimeline]);
 
   useEffect(() => {
     if (!native || !state.activeProjectId) return;

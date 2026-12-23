@@ -25,6 +25,11 @@ export interface Asset {
   importedAt: string;
   path: string;
   fpsNum?: number;
+  /** Exact rational source FPS from probe metadata, when known (M3 insert). */
+  sourceFpsNum?: number;
+  sourceFpsDen?: number;
+  /** Probe duration in seconds (float; interim B3 bound source). */
+  durationSec?: number;
   importMode?: 'copy' | 'reference';
   processingStatus?: string;
   checksum?: string;
@@ -56,6 +61,8 @@ export interface Clip {
   durationTicks: number;
   sourceInTick: number;
   label?: string;
+  volume?: number;
+  transform?: { x: number; y: number; scale: number; opacity: number; rotation: number };
 }
 
 export interface TimelineState {
@@ -71,6 +78,13 @@ export interface TimelineState {
   selectedClipId: string | null;
   past: Array<{ clips: Clip[]; revision: number }>;
   future: Array<{ clips: Clip[]; revision: number }>;
+  /** Rational sequence FPS when backed by the native M3 engine. */
+  fpsNum?: number;
+  fpsDen?: number;
+  /** 'native' = snapshot-reconciled from the M3 gateway; 'local' = browser/demo state only. */
+  syncState?: 'native' | 'local';
+  syncError?: string | null;
+  pending?: boolean;
 }
 
 export interface Template {

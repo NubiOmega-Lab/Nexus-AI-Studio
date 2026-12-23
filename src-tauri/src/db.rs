@@ -14,7 +14,7 @@ use crate::path_policy::ensure_within_base;
 
 static CLOCK_SEQ: AtomicU64 = AtomicU64::new(0);
 
-const MIGRATIONS: [(&str, &str); 3] = [
+const MIGRATIONS: [(&str, &str); 4] = [
     (
         "0001_initial_schema.sql",
         include_str!("../../migrations/0001_initial_schema.sql"),
@@ -26,6 +26,10 @@ const MIGRATIONS: [(&str, &str); 3] = [
     (
         "0003_media_assets.sql",
         include_str!("../../migrations/0003_media_assets.sql"),
+    ),
+    (
+        "0004_timeline_engine.sql",
+        include_str!("../../migrations/0004_timeline_engine.sql"),
     ),
 ];
 
@@ -155,11 +159,22 @@ impl Database {
     }
 
     pub fn migrate(&mut self) -> Result<Vec<String>, RpcError> {
+        self.migrate_with(&MIGRATIONS)
+    }
+
+    /// Apply pending migrations in order. Each migration runs in one
+    /// transaction together with its `schema_migrations` row: a failure
+    /// rolls back both, leaving the database at the previous version so
+    /// the next start retries. Already-applied versions are skipped.
+    pub(crate) fn migrate_with(
+        &mut self,
+        migrations: &[(&str, &str)],
+    ) -> Result<Vec<String>, RpcError> {
         self.conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS schema_migrations (version TEXT PRIMARY KEY, applied_at TEXT NOT NULL);",
         ).map_err(|_| RpcError::internal("Cannot create migration table"))?;
         let mut applied = Vec::new();
-        for (version, sql) in MIGRATIONS {
+        for &(version, sql) in migrations {
             let exists: Option<String> = self
                 .conn
                 .query_row(
@@ -185,13 +200,17 @@ impl Database {
             .map_err(|_| RpcError::internal("Cannot record migration"))?;
             tx.commit()
                 .map_err(|_| RpcError::internal("Cannot commit migration"))?;
-            applied.push((*version).to_string());
+            applied.push(version.to_string());
         }
         Ok(applied)
     }
 
     pub(crate) fn connection(&self) -> &Connection {
         &self.conn
+    }
+
+    pub(crate) fn connection_mut(&mut self) -> &mut Connection {
+        &mut self.conn
     }
 
     pub fn foreign_keys_enabled(&self) -> Result<i64, RpcError> {
@@ -565,5 +584,65 @@ impl Database {
             }
         }
         Ok(Value::Object(map))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "nexus-m3-db-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn failed_migration_rolls_back_schema_and_version_row() {
+        let dir = temp_dir("rollback");
+        let mut db = Database::open(&dir).unwrap();
+        let bad: [(&str, &str); 1] = [(
+            "9999_bad.sql",
+            "CREATE TABLE rollback_probe (id TEXT PRIMARY KEY);
+             INSERT INTO table_that_does_not_exist VALUES (1);",
+        )];
+        assert!(db.migrate_with(&bad).is_err());
+        // Neither the partial DDL nor the version row survived.
+        let probe: Option<String> = db
+            .conn
+            .query_row(
+                "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'rollback_probe'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+            .unwrap();
+        assert!(probe.is_none());
+        let version: Option<String> = db
+            .conn
+            .query_row(
+                "SELECT version FROM schema_migrations WHERE version = '9999_bad.sql'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+            .unwrap();
+        assert!(version.is_none());
+        // Retry with a fixed migration under the same version succeeds.
+        let good: [(&str, &str); 1] = [(
+            "9999_bad.sql",
+            "CREATE TABLE rollback_probe (id TEXT PRIMARY KEY);",
+        )];
+        assert_eq!(db.migrate_with(&good).unwrap(), vec!["9999_bad.sql"]);
+        assert!(db.migrate_with(&good).unwrap().is_empty());
+        drop(db);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

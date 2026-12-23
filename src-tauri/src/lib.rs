@@ -5,6 +5,9 @@ pub mod media;
 pub mod models;
 pub mod path_policy;
 pub mod process;
+pub mod timeline;
+pub mod timeline_gateway;
+pub mod timeline_store;
 
 use std::sync::{Arc, Mutex};
 
@@ -40,6 +43,11 @@ pub fn run() {
             commands::media_thumbnail,
             commands::media_waveform,
             commands::media_probe,
+            commands::timeline_apply_command,
+            commands::timeline_get_snapshot,
+            commands::timeline_undo,
+            commands::timeline_redo,
+            commands::timeline_create_sequence,
         ])
         .setup(|app| {
             let dir = app

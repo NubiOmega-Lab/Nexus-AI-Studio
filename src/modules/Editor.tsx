@@ -12,6 +12,7 @@ import { isTauriRuntime } from '../services/bridge';
 import { useStore } from '../state/store';
 import { NativeMediaBin } from './NativeMediaBin';
 import type { Clip, TrackKind } from '../types/domain';
+import type { EffectType } from '../services/timelineService';
 import { formatTimecode, ticksFromSeconds } from '../utils/time';
 
 const BIN_TABS = [
@@ -37,9 +38,21 @@ export function Editor() {
   const [aspect, setAspect] = useState('16:9');
   const [playing, setPlaying] = useState(false);
   const [loadingBin, setLoadingBin] = useState(false);
+  const [newTrackKind, setNewTrackKind] = useState<TrackKind>('video');
+  const [volumeInput, setVolumeInput] = useState('1');
+  const [opacityInput, setOpacityInput] = useState('1');
+  const [effectType, setEffectType] = useState<EffectType>('brightness');
   const fileRef = useRef<HTMLInputElement | null>(null);
   const activeProject = state.projects.find((p) => p.id === state.activeProjectId);
   const selectedClip = tl.clips.find((c) => c.id === tl.selectedClipId) ?? null;
+  const nextClip = selectedClip
+    ? tl.clips
+        .filter((c) => c.trackId === selectedClip.trackId && c.startTick >= selectedClip.startTick + selectedClip.durationTicks)
+        .sort((a, b) => a.startTick - b.startTick)[0] ?? null
+    : null;
+  const adjacentNext = nextClip && selectedClip && nextClip.startTick === selectedClip.startTick + selectedClip.durationTicks
+    ? nextClip
+    : null;
   const fps = tl.fps;
   const native = isTauriRuntime();
 
@@ -120,16 +133,25 @@ export function Editor() {
           <span className="nx-topbar-sep" aria-hidden="true" />
           <strong>{activeProject?.name ?? 'No project'}</strong>
           <StatusBadge tone="neutral" label={`Sequence rev ${tl.revision}`} />
+          <span className="nx-meta" data-testid="timeline-sync-status" role="status">
+            {native
+              ? tl.syncState === 'native'
+                ? tl.pending
+                  ? 'Native timeline · saving…'
+                  : 'Native timeline · saved'
+                : 'Native timeline · loading…'
+              : 'Browser preview · local timeline (not saved natively)'}
+          </span>
         </div>
         <div className="nx-editor-tools">
-          <Button size="sm" variant="tertiary" iconOnly aria-label="Undo (Ctrl+Z)" title="Undo (Ctrl+Z)" disabled={tl.past.length === 0} onClick={() => dispatch({ type: 'timeline/undo' })} icon={<Undo2 size={16} aria-hidden="true" />} />
-          <Button size="sm" variant="tertiary" iconOnly aria-label="Redo (Ctrl+Y)" title="Redo (Ctrl+Y)" disabled={tl.future.length === 0} onClick={() => dispatch({ type: 'timeline/redo' })} icon={<Redo2 size={16} aria-hidden="true" />} />
+          <Button size="sm" variant="tertiary" iconOnly aria-label="Undo (Ctrl+Z)" title="Undo (Ctrl+Z)" disabled={native ? tl.pending : tl.past.length === 0} onClick={() => dispatch({ type: 'timeline/undo' })} icon={<Undo2 size={16} aria-hidden="true" />} />
+          <Button size="sm" variant="tertiary" iconOnly aria-label="Redo (Ctrl+Y)" title="Redo (Ctrl+Y)" disabled={native ? tl.pending : tl.future.length === 0} onClick={() => dispatch({ type: 'timeline/redo' })} icon={<Redo2 size={16} aria-hidden="true" />} />
           <span className="nx-topbar-sep" aria-hidden="true" />
           <Button size="sm" variant="secondary" icon={<Scissors size={15} aria-hidden="true" />} aria-label="Split at playhead (S)" title="Split at playhead (S)" onClick={splitAtPlayhead}>Split</Button>
           <Button size="sm" variant="tertiary" iconOnly aria-label="Delete selected clip (Delete)" title="Delete selected clip (Delete)" disabled={!tl.selectedClipId} onClick={deleteSelected} icon={<Trash2 size={15} aria-hidden="true" />} />
           <Button size="sm" variant={tl.snapping ? 'secondary' : 'tertiary'} iconOnly aria-label="Toggle snapping" aria-pressed={tl.snapping} title="Toggle snapping" onClick={() => dispatch({ type: 'timeline/toggleSnap' })} icon={<Magnet size={15} aria-hidden="true" />} />
           <span className="nx-topbar-sep" aria-hidden="true" />
-          <Button size="sm" variant="primary" icon={<Download size={15} aria-hidden="true" />} onClick={() => { dispatch({ type: 'render/start', name: `${activeProject?.name ?? 'Sequence'}.mp4` }); dispatch({ type: 'nav/select', module: 'render' }); }}>Export</Button>
+          <Button size="sm" variant="primary" icon={<Download size={15} aria-hidden="true" />} disabled title="Final render arrives in M4 (preview and render milestone)">Export (M4)</Button>
         </div>
       </div>
 
@@ -197,6 +219,16 @@ export function Editor() {
               <span className="nx-timecode nx-tabular" aria-label="Current timecode">{formatTimecode(tl.playheadTick, fps)}</span>
               <span className="nx-meta nx-tabular">/ {formatTimecode(sequenceDuration, fps)} · {fps} fps</span>
             </div>
+            <div className="nx-track-add">
+              <label className="nx-visually-hidden" htmlFor="new-track-kind">New track kind</label>
+              <select id="new-track-kind" className="nx-select" value={newTrackKind} onChange={(e) => setNewTrackKind(e.target.value as TrackKind)}>
+                <option value="video">Video</option>
+                <option value="audio">Audio</option>
+                <option value="text">Text</option>
+                <option value="overlay">Overlay</option>
+              </select>
+              <Button size="sm" variant="secondary" icon={<Plus size={14} aria-hidden="true" />} onClick={() => dispatch({ type: 'timeline/createTrack', kind: newTrackKind })}>Add track</Button>
+            </div>
             <div className="nx-zoom-controls">
               <Button size="sm" variant="tertiary" iconOnly aria-label="Zoom out timeline" title="Zoom out" onClick={() => dispatch({ type: 'timeline/setZoom', zoom: tl.zoom - 4 })} icon={<ZoomOut size={15} aria-hidden="true" />} />
               <span className="nx-meta nx-tabular">{zoomPxPerSec} px/s</span>
@@ -250,6 +282,9 @@ export function Editor() {
               <div className="nx-playhead-line" style={{ left: `${184 + (tl.playheadTick / fps) * zoomPxPerSec}px` }} aria-hidden="true" />
             </div>
           </div>
+          {tl.syncError && (
+            <div className="nx-bin-error" role="alert"><span>{tl.syncError}</span></div>
+          )}
           {tl.clips.length === 0 && (
             <div className="nx-timeline-empty"><EmptyState title="Timeline is empty" description="Add media from the asset bin or create a title card to begin." actionLabel="Add title" onAction={() => dispatch({ type: 'timeline/addText', text: 'New title', startTick: 0 })} /></div>
           )}
@@ -268,7 +303,7 @@ export function Editor() {
             </div>
             <div className="nx-preview-stage">
               <div className={`nx-preview-frame nx-preview-frame--${aspect.replace(':', '-')}`}>
-                <span className="nx-preview-label">Program monitor · proxy</span>
+                <span className="nx-preview-label">Preview placeholder · decoded preview arrives in M4</span>
                 <strong>{selectedClip?.name ?? 'No clip selected'}</strong>
                 <span className="nx-meta nx-tabular">{formatTimecode(tl.playheadTick, fps)}</span>
               </div>
@@ -276,7 +311,7 @@ export function Editor() {
             <div className="nx-preview-controls">
               <Button size="sm" variant="secondary" iconOnly aria-label={playing ? 'Pause' : 'Play'} onClick={() => setPlaying((v) => !v)} icon={playing ? <Pause size={15} aria-hidden="true" /> : <Play size={15} aria-hidden="true" />} />
               <span className="nx-timecode nx-tabular">{formatTimecode(tl.playheadTick, fps)}</span>
-              <span className="nx-meta">Preview only</span>
+              <span className="nx-meta">Playhead only · no decoded video in M3</span>
             </div>
           </section>
 
@@ -295,6 +330,64 @@ export function Editor() {
                   <Button size="sm" variant="secondary" onClick={() => dispatch({ type: 'timeline/move', clipId: selectedClip.id, deltaTicks: fps })}>Move +1s</Button>
                   <Button size="sm" variant="danger" onClick={() => dispatch({ type: 'timeline/delete', clipId: selectedClip.id })}>Delete clip</Button>
                 </div>
+                {selectedClip.kind !== 'text' && (
+                  <div className="nx-inspector-edit">
+                    <label className="nx-field-label" htmlFor="clip-volume">Volume (0–4)</label>
+                    <div className="nx-inspector-row">
+                      <input id="clip-volume" className="nx-input" type="number" min="0" max="4" step="0.1" value={volumeInput} onChange={(e) => setVolumeInput(e.target.value)} />
+                      <Button size="sm" variant="secondary" onClick={() => dispatch({ type: 'timeline/setVolume', clipId: selectedClip.id, volume: Number(volumeInput) })}>Set volume</Button>
+                    </div>
+                    <label className="nx-field-label" htmlFor="clip-opacity">Opacity (0–1)</label>
+                    <div className="nx-inspector-row">
+                      <input id="clip-opacity" className="nx-input" type="number" min="0" max="1" step="0.1" value={opacityInput} onChange={(e) => setOpacityInput(e.target.value)} />
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        onClick={() => dispatch({
+                          type: 'timeline/setTransform',
+                          clipId: selectedClip.id,
+                          transform: {
+                            x: selectedClip.transform?.x ?? 0,
+                            y: selectedClip.transform?.y ?? 0,
+                            scale: selectedClip.transform?.scale ?? 1,
+                            opacity: Number(opacityInput),
+                            rotation: selectedClip.transform?.rotation ?? 0,
+                          },
+                        })}
+                      >
+                        Set opacity
+                      </Button>
+                    </div>
+                    <label className="nx-field-label" htmlFor="clip-effect">Effect</label>
+                    <div className="nx-inspector-row">
+                      <select id="clip-effect" className="nx-select" value={effectType} onChange={(e) => setEffectType(e.target.value as EffectType)}>
+                        <option value="brightness">Brightness</option>
+                        <option value="contrast">Contrast</option>
+                        <option value="saturation">Saturation</option>
+                        <option value="blur">Blur</option>
+                        <option value="grayscale">Grayscale</option>
+                        <option value="sharpen">Sharpen</option>
+                        <option value="vignette">Vignette</option>
+                      </select>
+                      <Button size="sm" variant="secondary" onClick={() => dispatch({ type: 'timeline/addEffect', clipId: selectedClip.id, effectType })}>Add effect</Button>
+                    </div>
+                    {adjacentNext && (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        onClick={() => dispatch({
+                          type: 'timeline/addTransition',
+                          leftClipId: selectedClip.id,
+                          rightClipId: adjacentNext.id,
+                          transitionType: 'cross_dissolve',
+                          durationTicks: fps,
+                        })}
+                      >
+                        Add cross dissolve to next clip
+                      </Button>
+                    )}
+                  </div>
+                )}
               </div>
             ) : (
               <EmptyState title="No clip selected" description="Select a clip on the timeline to inspect and adjust it." />
