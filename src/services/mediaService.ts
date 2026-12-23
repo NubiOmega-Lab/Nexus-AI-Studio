@@ -80,6 +80,9 @@ export function mapNativeAsset(record: NativeAsset, fps = 30): Asset {
     importedAt: record.created_at.replace('T', ' ').slice(0, 16),
     path: record.relative_path,
     fpsNum,
+    sourceFpsNum: record.fps_num ?? undefined,
+    sourceFpsDen: record.fps_den ?? undefined,
+    durationSec: parseDurationSec(record.metadata_json),
     importMode: record.import_mode,
     processingStatus: record.processing_status,
     checksum: record.checksum ?? undefined,
@@ -87,6 +90,17 @@ export function mapNativeAsset(record: NativeAsset, fps = 30): Asset {
     errorCode: record.error_code ?? undefined,
     originalPath: record.original_path,
   };
+}
+
+function parseDurationSec(metadataJson: string): number | undefined {
+  try {
+    const parsed = JSON.parse(metadataJson) as { duration_sec?: unknown };
+    return typeof parsed.duration_sec === 'number' && Number.isFinite(parsed.duration_sec) && parsed.duration_sec > 0
+      ? parsed.duration_sec
+      : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** Typed native media service boundary. Never called directly from UI modules. */

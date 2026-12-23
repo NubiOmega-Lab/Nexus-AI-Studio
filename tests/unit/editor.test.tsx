@@ -64,3 +64,19 @@ describe('Editor and multitrack timeline', () => {
     expect(screen.getByRole('button', { name: 'Select clip Title: Launch Offer' })).toHaveTextContent('Launch Offer');
   });
 });
+
+describe('Editor native timeline integration surface', () => {
+  it('labels browser preview as local, adds a track, and exposes volume/effect controls', async () => {
+    renderWithStore(<Editor />);
+    expect(screen.getByTestId('timeline-sync-status')).toHaveTextContent('Browser preview');
+    expect(screen.getByTestId('timeline-sync-status')).toHaveTextContent('not saved natively');
+    expect(screen.getByRole('button', { name: /Export \(M4\)/ })).toBeDisabled();
+    await userEvent.click(screen.getByRole('button', { name: 'Add track' }));
+    expect(screen.getByText('V2 Video')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: /Select clip studio_broll.mp4/ }));
+    const inspector = screen.getByRole('complementary', { name: 'Clip inspector' });
+    expect(within(inspector).getByLabelText('Volume (0–4)')).toBeInTheDocument();
+    expect(within(inspector).getByRole('button', { name: 'Set volume' })).toBeInTheDocument();
+    expect(within(inspector).getByRole('button', { name: 'Add effect' })).toBeInTheDocument();
+  });
+});

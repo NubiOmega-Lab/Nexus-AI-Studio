@@ -39,3 +39,23 @@ export async function invokeNative<T>(command: string, payload: unknown = {}): P
     throw normalizeNativeError(error);
   }
 }
+
+/**
+ * Typed request bridge for commands whose Tauri handler takes a closed
+ * `request` object instead of the generic RPC envelope (M3 timeline IPC).
+ * Still the single place UI-adjacent code reaches Tauri invoke.
+ */
+export async function invokeNativeRequest<T>(command: string, request: Record<string, unknown>): Promise<T> {
+  if (!isTauriRuntime()) throw normalizeNativeError('Native runtime unavailable');
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    return await invoke<T>(command, { request });
+  } catch (error) {
+    throw normalizeNativeError(error);
+  }
+}
+
+/** Redact credential-like tokens and absolute paths from user-facing text. */
+export function sanitizeNativeMessage(message: string): string {
+  return redact(message) || 'Native command failed';
+}

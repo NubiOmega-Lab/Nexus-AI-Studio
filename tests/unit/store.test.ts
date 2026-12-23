@@ -65,3 +65,45 @@ describe('typed application state and timebase', () => {
     expect(done.renderJobs[0]?.validation).toBe('passed');
   });
 });
+
+describe('native timeline reconciliation state', () => {
+  it('rolls back an optimistic edit and records a safe sync error', () => {
+    const before = initialState.timeline;
+    const optimistic = reducer(initialState, { type: 'timeline/delete', clipId: before.clips[0]!.id });
+    expect(optimistic.timeline.clips).toHaveLength(before.clips.length - 1);
+    const rolledBack = reducer(optimistic, {
+      type: 'timeline/nativeRollback',
+      timeline: before,
+      message: 'Timeline changed elsewhere (stale revision).',
+    });
+    expect(rolledBack.timeline.clips).toHaveLength(before.clips.length);
+    expect(rolledBack.timeline.revision).toBe(before.revision);
+    expect(rolledBack.timeline.syncError).toContain('stale revision');
+    expect(rolledBack.timeline.pending).toBe(false);
+  });
+
+  it('replaces UI timeline wholesale from a reconciled native snapshot', () => {
+    const nativeTimeline = {
+      ...initialState.timeline,
+      sequenceId: 'seq-native',
+      revision: 42,
+      clips: [],
+      tracks: [],
+      past: [],
+      future: [],
+      syncState: 'native' as const,
+    };
+    const state = reducer(initialState, { type: 'timeline/nativeSnapshot', timeline: nativeTimeline });
+    expect(state.timeline.sequenceId).toBe('seq-native');
+    expect(state.timeline.revision).toBe(42);
+    expect(state.timeline.syncState).toBe('native');
+  });
+
+  it('creates tracks and sets clip volume in local preview state', () => {
+    let state = reducer(initialState, { type: 'timeline/createTrack', kind: 'audio' });
+    expect(state.timeline.tracks.some((t) => t.kind === 'audio' && t.name.includes('Audio'))).toBe(true);
+    const clip = state.timeline.clips[0]!;
+    state = reducer(state, { type: 'timeline/setVolume', clipId: clip.id, volume: 0.5 });
+    expect(state.timeline.clips.find((c) => c.id === clip.id)?.volume).toBe(0.5);
+  });
+});

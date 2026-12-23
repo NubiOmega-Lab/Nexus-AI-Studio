@@ -303,3 +303,7 @@
 .nx-toast { display: flex; align-items: center; gap: var(--nx-space-2); padding: var(--nx-space-2) var(--nx-space-3); background: var(--nx-surface-1); border: 1px solid var(--nx-border); border-radius: var(--nx-radius-md); box-shadow: var(--nx-shadow); font-size: 12px; }
 .nx-toast span { flex: 1; }
 
+.nx-track-add { display: flex; align-items: center; gap: var(--nx-space-2); }
+.nx-inspector-edit { display: flex; flex-direction: column; gap: var(--nx-space-2); margin-top: var(--nx-space-3); }
+.nx-inspector-row { display: flex; align-items: center; gap: var(--nx-space-2); }
+.nx-inspector-row .nx-input, .nx-inspector-row .nx-select { flex: 1; min-width: 0; }
