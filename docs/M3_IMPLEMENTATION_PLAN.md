@@ -1,6 +1,7 @@
 # M3 Native Timeline Engine — Implementation Plan (M3.0 audit)
 
-Status: implementation in progress on `agent/opencode/m3-native-timeline-engine`,
+Status: slice 1 (M3.0–M3.2) and slice 2 (M3.3–M3.7) implemented on
+`agent/opencode/m3-native-timeline-engine`,
 base `main` = `17479ad` (PR #2 contract merged, CI green; PR #3 closed as
 superseded). Contract owner remains OpenCode; Muse is the temporary
 implementation executor (OpenCode rate limit) under owner + GPT authorization.
@@ -296,3 +297,101 @@ without GPT review.
   (uncaught `RangeError`) when an InsertClip source range converts beyond
   the shared ceiling; Rust returns structured `InvalidRange` instead.
   Accept/reject parity holds; code parity is undefined in TS for this case.
+
+## 10. Slice 2 (M3.3–M3.7) interim decisions — pending GPT ruling
+
+Implemented in `src-tauri/src/timeline_gateway.rs` (+ IPC handlers and Tauri
+registration in `commands.rs`/`lib.rs`, tests in
+`src-tauri/tests/timeline_gateway.rs`). No contract/schema/fixture/TS change,
+no new migration, no new dependency. The decisions below are the gateway
+behaviors chosen where §9 blockers or contract silence forced a choice;
+each is reversible by a GPT ruling without a schema change unless noted.
+
+- **B1 (AddText `clip_id`)**: generated `text_id` is stored as `clip_id`
+  (`clip_id == text_id` in the snapshot); no `timeline_clips` row is
+  invented. Text must be on a `text` track (§5.5); clips are rejected on
+  text tracks. Text overlap on a track is allowed (not specified).
+- **B2 (CreateTrack `track_id`)**: the client-supplied `track_id` the
+  command requires is honored as written; a duplicate id (this or any
+  sequence — `tracks.id` is a global PK) is `ConstraintViolation`.
+  `order_index` omitted appends at max+1; a colliding `order_index`
+  (create or update) is `ConstraintViolation`, never a silent swap.
+  All other new ids (clip/text/effect/transition/event/history/sequence)
+  are native-generated (`clip-…`, `text-…`, `eff-…`, `trn-…`).
+- **B3 (asset duration bound)**: derived only from probe `duration_sec`
+  in `assets.metadata_json` as `floor(duration_sec * fps_num_src)`
+  aligned down to `fps_den_src` (§3.3 formula, but float seconds, so it
+  may be off by a frame versus rational probe data — not claimed exact).
+  `assets.duration_ticks` (sequence-rate frames) is never used as
+  source-media ticks. With no usable probe duration the tail handle is
+  unknown: insert is accepted unbounded, trim may not extend past the
+  current `source_out_tick`, and `AddTransition` is rejected for
+  insufficient (unknown) left handle. Exact rational derivation still
+  needs the M2 probe/metadata extension.
+- **B4 (missing track)**: gateway existence checks reject a missing
+  track with structured `ConstraintViolation` ("Referenced track does
+  not exist"); missing clip/asset keep `ClipNotFound`/`AssetNotFound`.
+  This differs from the TS runtime validator, which accepts missing-track
+  commands; static parity fixtures are unchanged. A dedicated
+  `TrackNotFound` code remains the clean fix if GPT revises the contract.
+- **B5 (snapshot pagination)**: always present on ok responses (prose).
+  `page_size` is one optional request-wide limit; above
+  `maxClipsPerPage = 2000` it is `InvalidPayload` even when only other
+  collections are paged. `page_index`/`total_pages` are computed from the
+  item limit; 4 MiB byte-shrinking can add further pages, followed via
+  `has_more`/`next_page_token`. Retention in M3.6 keeps every
+  materialized revision (no pruning yet); a missing/future revision is
+  `RevisionUnavailable`, never a silent latest fallback. A corrupt
+  materialized snapshot also surfaces as `RevisionUnavailable` on the
+  snapshot surface (its error-code enum has no Internal).
+- **B6 (conversion overflow)**: unchanged from slice 1 — structured
+  `InvalidRange` where TS throws.
+- **B7 (new, conversion denominators)**: the §3.2 conversion formula
+  multiplies by `fps_den_src / fps_den_seq`, which equals frame-index
+  conversion only when the denominators match (all contract examples use
+  `1001`). Gateway trim/split invert the formula exactly as written and
+  as implemented in TS/Rust; no behavior change, flagged for GPT because
+  unequal denominators (e.g. sequence 30/1, source 30000/1001) produce
+  durations far from physical seconds.
+- **History representation**: the allowlist cannot express every inverse
+  (no DeleteTrack, no un-delete), so `history_commands.command_json`
+  stores `{kind:"command", envelope, resolved}` and
+  `inverse_command_json` stores a resolved internal operation; redo
+  replays the resolved operation so generated ids are stable. Undo/redo
+  append their own history rows (`command_type` Undo/Redo, target id)
+  and flip the target row status; a new command after undo clears the
+  redo branch. Undo/redo/recovery validate the whole chain (versions,
+  JSON, revision continuity, targets, status) before applying; corrupt
+  history is structured `Internal`, unsupported major is
+  `UnsupportedHistoryVersion`, and nothing is partially applied. Client
+  apply also validates the chain before appending. Locked tracks guard
+  client clip commands, not history reversal. Nothing-to-undo/redo is
+  `ConstraintViolation`. Undo/redo events carry the original command
+  type in `inverse_command_type` (the internal inverse has no contract
+  command name).
+- **Split/trim exactness**: split boundary is the first source frame at
+  or after `at_tick`, so cross-FPS the right half may start less than
+  one sequence frame after `at_tick`; both halves must keep ≥1 canonical
+  frame. Trim follows §5.7 inverse truncation; the stored duration may
+  be shorter than requested. Moving/trimming a clip so a transition
+  loses adjacency is rejected; a second transition on the same clip pair
+  is rejected. Split re-points a following transition to the right half.
+- **IPC shapes (M3.7, for M3.8)**: Tauri commands
+  `timeline_apply_command` (`{sequence_id, envelope}` — the contract
+  envelope carries no sequence id), `timeline_get_snapshot`
+  (`{sequence_id, correlation_id, revision?, pages?, page_size?}`),
+  `timeline_undo` / `timeline_redo`
+  (`{sequence_id, correlation_id, expected_revision}`) and
+  `timeline_create_sequence`
+  (`{project_id, name, width, height, fps_num, fps_den}`, revision 0
+  snapshot materialized atomically; added because the UI slice needs a
+  native sequence to edit). Requests are closed objects. Apply/undo/redo
+  respond `{status:"applied", revision, previous_revision,
+  command_type, generated_id?, affected_ids, events}` or
+  `{status:"rejected", error, events}`; snapshot responds with the
+  contract ok/error shapes. Events are also emitted as Tauri
+  `timeline-event` hints after commit. A rejected event is emitted only
+  when the request carried a valid correlation id and expected revision
+  and the sequence exists; otherwise the structured error alone is
+  returned (with a server-generated correlation id when the client's was
+  invalid). Errors never contain absolute paths or secrets.
