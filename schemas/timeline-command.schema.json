@@ -1,9 +1,10 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/NubiOmega-Lab/Nexus-AI-Studio/schemas/timeline-command.schema.json",
-  "title": "NEXUS Timeline Command Envelope (M3 contract)",
+  "title": "NEXUS Timeline Command Envelope (M3 contract, frame-accurate)",
   "type": "object",
   "additionalProperties": false,
+  "unevaluatedProperties": false,
   "required": ["schema_version", "correlation_id", "expected_revision", "command"],
   "properties": {
     "schema_version": { "const": "1.0" },
@@ -11,6 +12,8 @@
     "expected_revision": { "type": "integer", "minimum": 0 },
     "command": {
       "type": "object",
+      "additionalProperties": false,
+      "unevaluatedProperties": false,
       "required": ["type"],
       "properties": {
         "type": {
@@ -18,46 +21,170 @@
             "CreateTrack", "UpdateTrack", "InsertClip", "SplitClip", "TrimClip", "MoveClip",
             "DeleteClip", "SetTransform", "SetVolume", "AddText", "AddEffect", "AddTransition"
           ]
-        },
-        "track_id": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{1,63}$" },
-        "clip_id": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{1,63}$" },
-        "asset_id": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{1,63}$" },
-        "left_clip_id": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{1,63}$" },
-        "right_clip_id": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{1,63}$" },
-        "at_tick": { "type": "integer", "minimum": 0 },
-        "timeline_start_tick": { "type": "integer", "minimum": 0 },
-        "source_in_tick": { "type": "integer", "minimum": 0 },
-        "source_out_tick": { "type": "integer", "minimum": 0 },
-        "duration_ticks": { "type": "integer", "minimum": 0 },
-        "delta_start": { "type": "integer", "minimum": 0 },
-        "delta_end": { "type": "integer", "minimum": 0 },
-        "fps_num": { "type": "integer", "minimum": 1 },
-        "fps_den": { "type": "integer", "minimum": 1 },
-        "muted": { "type": "boolean" },
-        "locked": { "type": "boolean" },
-        "volume": { "type": "number", "minimum": 0, "maximum": 4 },
-        "text": { "type": "string", "maxLength": 500 }
+        }
       },
-      "allOf": [
+      "oneOf": [
         {
-          "if": { "properties": { "type": { "const": "InsertClip" } }, "required": ["type"] },
-          "then": {
-            "required": ["track_id", "asset_id", "timeline_start_tick", "source_in_tick", "source_out_tick", "fps_num", "fps_den"]
-          }
+          "properties": {
+            "type": { "const": "CreateTrack" },
+            "track_id": { "$ref": "#/$defs/id" },
+            "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+            "track_type": { "enum": ["video", "audio", "overlay", "text"] },
+            "muted": { "type": "boolean" },
+            "locked": { "type": "boolean" },
+            "order_index": { "type": "integer", "minimum": 0 }
+          },
+          "required": ["type", "track_id", "name", "track_type"],
+          "additionalProperties": false,
+          "unevaluatedProperties": false
         },
         {
-          "if": { "properties": { "type": { "const": "SplitClip" } }, "required": ["type"] },
-          "then": { "required": ["clip_id", "at_tick"] }
+          "properties": {
+            "type": { "const": "UpdateTrack" },
+            "track_id": { "$ref": "#/$defs/id" },
+            "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+            "muted": { "type": "boolean" },
+            "locked": { "type": "boolean" },
+            "order_index": { "type": "integer", "minimum": 0 }
+          },
+          "required": ["type", "track_id"],
+          "additionalProperties": false,
+          "unevaluatedProperties": false
         },
         {
-          "if": { "properties": { "type": { "const": "MoveClip" } }, "required": ["type"] },
-          "then": { "required": ["clip_id", "timeline_start_tick"] }
+          "properties": {
+            "type": { "const": "InsertClip" },
+            "track_id": { "$ref": "#/$defs/id" },
+            "asset_id": { "$ref": "#/$defs/id" },
+            "timeline_start_tick": { "$ref": "#/$defs/tick" },
+            "source_in_tick": { "$ref": "#/$defs/tick" },
+            "source_out_tick": { "$ref": "#/$defs/tick" },
+            "fps_num": { "type": "integer", "minimum": 1 },
+            "fps_den": { "type": "integer", "minimum": 1 }
+          },
+          "required": ["type", "track_id", "asset_id", "timeline_start_tick", "source_in_tick", "source_out_tick", "fps_num", "fps_den"],
+          "additionalProperties": false,
+          "unevaluatedProperties": false
         },
         {
-          "if": { "properties": { "type": { "const": "DeleteClip" } }, "required": ["type"] },
-          "then": { "required": ["clip_id"] }
+          "properties": {
+            "type": { "const": "SplitClip" },
+            "clip_id": { "$ref": "#/$defs/id" },
+            "at_tick": { "$ref": "#/$defs/tick" }
+          },
+          "required": ["type", "clip_id", "at_tick"],
+          "additionalProperties": false,
+          "unevaluatedProperties": false
+        },
+        {
+          "properties": {
+            "type": { "const": "TrimClip" },
+            "clip_id": { "$ref": "#/$defs/id" },
+            "timeline_start_tick": { "$ref": "#/$defs/tick" },
+            "duration_ticks": { "type": "integer", "minimum": 1 }
+          },
+          "required": ["type", "clip_id", "timeline_start_tick", "duration_ticks"],
+          "additionalProperties": false,
+          "unevaluatedProperties": false
+        },
+        {
+          "properties": {
+            "type": { "const": "MoveClip" },
+            "clip_id": { "$ref": "#/$defs/id" },
+            "timeline_start_tick": { "$ref": "#/$defs/tick" }
+          },
+          "required": ["type", "clip_id", "timeline_start_tick"],
+          "additionalProperties": false,
+          "unevaluatedProperties": false
+        },
+        {
+          "properties": {
+            "type": { "const": "DeleteClip" },
+            "clip_id": { "$ref": "#/$defs/id" }
+          },
+          "required": ["type", "clip_id"],
+          "additionalProperties": false,
+          "unevaluatedProperties": false
+        },
+        {
+          "properties": {
+            "type": { "const": "SetTransform" },
+            "clip_id": { "$ref": "#/$defs/id" },
+            "transform": {
+              "type": "object",
+              "additionalProperties": false,
+              "unevaluatedProperties": false,
+              "properties": {
+                "x": { "type": "number" },
+                "y": { "type": "number" },
+                "scale": { "type": "number", "minimum": 0 },
+                "opacity": { "type": "number", "minimum": 0, "maximum": 1 },
+                "rotation": { "type": "number" }
+              }
+            }
+          },
+          "required": ["type", "clip_id", "transform"],
+          "additionalProperties": false,
+          "unevaluatedProperties": false
+        },
+        {
+          "properties": {
+            "type": { "const": "SetVolume" },
+            "clip_id": { "$ref": "#/$defs/id" },
+            "volume": { "type": "number", "minimum": 0, "maximum": 4 }
+          },
+          "required": ["type", "clip_id", "volume"],
+          "additionalProperties": false,
+          "unevaluatedProperties": false
+        },
+        {
+          "properties": {
+            "type": { "const": "AddText" },
+            "track_id": { "$ref": "#/$defs/id" },
+            "text": { "type": "string", "minLength": 1, "maxLength": 500 },
+            "timeline_start_tick": { "$ref": "#/$defs/tick" },
+            "duration_ticks": { "type": "integer", "minimum": 1 }
+          },
+          "required": ["type", "track_id", "text", "timeline_start_tick", "duration_ticks"],
+          "additionalProperties": false,
+          "unevaluatedProperties": false
+        },
+        {
+          "properties": {
+            "type": { "const": "AddEffect" },
+            "clip_id": { "$ref": "#/$defs/id" },
+            "effect_type": { "type": "string", "minLength": 1, "maxLength": 64 },
+            "parameters": {
+              "type": "object",
+              "additionalProperties": false,
+              "unevaluatedProperties": false,
+              "properties": {
+                "intensity": { "type": "number", "minimum": 0, "maximum": 1 },
+                "preset": { "type": "string", "maxLength": 64 }
+              }
+            }
+          },
+          "required": ["type", "clip_id", "effect_type", "parameters"],
+          "additionalProperties": false,
+          "unevaluatedProperties": false
+        },
+        {
+          "properties": {
+            "type": { "const": "AddTransition" },
+            "left_clip_id": { "$ref": "#/$defs/id" },
+            "right_clip_id": { "$ref": "#/$defs/id" },
+            "transition_type": { "enum": ["cross_dissolve", "dip_to_black", "wipe_left", "slide", "cut"] },
+            "duration_ticks": { "type": "integer", "minimum": 1 }
+          },
+          "required": ["type", "left_clip_id", "right_clip_id", "transition_type", "duration_ticks"],
+          "additionalProperties": false,
+          "unevaluatedProperties": false
         }
       ]
     }
+  },
+  "$defs": {
+    "id": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{1,63}$" },
+    "tick": { "type": "integer", "minimum": 0 }
   }
 }
