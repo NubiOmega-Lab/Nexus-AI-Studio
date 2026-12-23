@@ -1,0 +1,68 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "NEXUS Editing Plan",
+  "type": "object",
+  "required": [
+    "plan_id",
+    "schema_version",
+    "project_id",
+    "expected_revision",
+    "summary",
+    "operations"
+  ],
+  "properties": {
+    "plan_id": {
+      "type": "string"
+    },
+    "schema_version": {
+      "type": "string"
+    },
+    "project_id": {
+      "type": "string"
+    },
+    "expected_revision": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "summary": {
+      "type": "string"
+    },
+    "operations": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "operation",
+          "payload"
+        ],
+        "properties": {
+          "operation": {
+            "enum": [
+              "insert_clip",
+              "split_clip",
+              "trim_clip",
+              "move_clip",
+              "delete_clip",
+              "set_transform",
+              "set_volume",
+              "add_effect",
+              "add_transition",
+              "add_text",
+              "add_keyframe"
+            ]
+          },
+          "payload": {
+            "type": "object"
+          }
+        }
+      }
+    },
+    "warnings": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "additionalProperties": false
+}

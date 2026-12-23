@@ -1,0 +1,52 @@
+/* NEXUS AI VIDEO STUDIO — Design tokens v1.3
+   Single source of truth. All component styles must reference var(--nx-*) only. */
+:root {
+  color-scheme: dark;
+  --nx-bg: #171B22;
+  --nx-surface-1: #202630;
+  --nx-surface-2: #252D38;
+  --nx-surface-3: #2C3541;
+  --nx-border: #394452;
+  --nx-border-subtle: #303A46;
+  --nx-text: #E7EBF0;
+  --nx-text-secondary: #B2BBC6;
+  /* Design review 2026-12-22: #8793A1 failed WCAG AA (3.97:1) on --nx-surface-3.
+     Raised to #929EAC (4.55:1); see docs/DESIGN_REVIEW.md. */
+  --nx-text-muted: #929EAC;
+  --nx-accent: #4289DA;
+  --nx-accent-hover: #4E94E6;
+  --nx-accent-soft: #263D56;
+  --nx-teal: #58A99D;
+  --nx-success: #63A987;
+  --nx-warning: #D0A45C;
+  --nx-danger: #C96D70;
+  --nx-focus: #8BB9EA;
+  /* Documented AA-text variants for small semantic labels on dark surfaces;
+     see docs/DESIGN_REVIEW.md. Base semantic tokens are unchanged. */
+  --nx-accent-text: #79B4EE;
+  --nx-teal-text: #6DC0B3;
+  --nx-success-text: #78C49B;
+  --nx-warning-text: #E0B975;
+  --nx-danger-text: #E89295;
+  /* Measured palette refinement (2026-12-23): restrained semantic track/clip colors
+     inspired by the approved reference mockup; see docs/DESIGN_REVIEW.md. */
+  --nx-waveform-narration: #5EB08E;
+  --nx-waveform-music: #6AA8D8;
+  --nx-clip-text-bg: #33314B;
+  --nx-clip-text-border: #7B76B0;
+  --nx-radius-sm: 5px;
+  --nx-radius-md: 8px;
+  --nx-radius-lg: 10px;
+  --nx-space-1: 4px;
+  --nx-space-2: 8px;
+  --nx-space-3: 12px;
+  --nx-space-4: 16px;
+  --nx-space-5: 20px;
+  --nx-space-6: 24px;
+  --nx-control-height: 32px;
+  --nx-font: "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --nx-mono: "Cascadia Mono", "Consolas", "SFMono-Regular", monospace;
+  --nx-shadow: 0 4px 16px rgba(0, 0, 0, 0.36);
+  --nx-topbar-height: 48px;
+  --nx-sidebar-width: 232px;
+}

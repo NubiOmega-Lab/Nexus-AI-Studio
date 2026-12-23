@@ -1,0 +1,25 @@
+# Dependency notes — UI implementation phase
+
+Per `docs/UI_DESIGN_SYSTEM.md` §7.5, no UI framework was added solely for appearance. React (required by `docs/ARCHITECTURE.md`) plus plain CSS tokens are used.
+
+## Runtime dependencies
+
+| Package | Version | Purpose | License / maintenance & security |
+|---|---|---|---|
+| `react`, `react-dom` | 19.0.0 | Required UI runtime per architecture | MIT; pinned exact versions, lockfile committed |
+| `lucide-react` | 0.468.0 | One consistent 16–20 px outline icon family for all modules | ISC; pinned exact version, tree-shakeable SVG-only icons (no remote assets, no dynamic code) |
+
+## Development / verification dependencies
+
+| Package | Version | Purpose |
+|---|---|---|
+| `typescript` | 5.7.3 | Strict mode typechecking (`strict`, `noUncheckedIndexedAccess`, `noUnusedLocals`) |
+| `vite`, `@vitejs/plugin-react`, `@types/node` | 6.1.0 / 4.3.4 / 22.13.10 | Dev server, production bundle, Node typings for static token tests |
+| `vitest`, `jsdom`, `@testing-library/*` | 3.0.5 / 26.0.0 / 16.3.0 etc. | Unit and component TDD suite (59 tests) |
+| `@playwright/test`, `@axe-core/playwright` | 1.55.0 / 4.10.1 | Windows browser E2E, responsive screenshots and automated WCAG AA checks |
+
+`package-lock.json` pins the full dependency tree. `npm audit` is not treated as a release gate in this UI phase; release hardening (Phase 12) must run dependency scanning.
+
+## Known type compatibility note
+
+`@axe-core/playwright@4.10.1` bundles an older `playwright-core` type definition than `@playwright/test@1.55.0`; the E2E helper casts `page` at the AxeBuilder call site only. Runtime behavior is unaffected. Upgrading `@axe-core/playwright` is a follow-up maintenance item.
