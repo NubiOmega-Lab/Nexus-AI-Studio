@@ -1,0 +1,447 @@
+{
+  "$comment": "Shared M3 timeline contract fixtures. Consumed by TS contract tests, structural JSON Schema checks, and intended as parity input for the future Rust native validator (M3 implementation PR). Ticks are canonical sequence ticks for 30000/1001 (fps_den = 1001). Entries with context_only=true depend on runtime context (sequence timebase alignment, source range vs asset duration, FPS ratio) that static JSON Schema cannot express; they must be rejected by the TS validator and the future Rust validator, while all other invalid entries must also fail JSON Schema.",
+  "timebase": {
+    "fps_num": 30000,
+    "fps_den": 1001
+  },
+  "valid": [
+    {
+      "type": "CreateTrack",
+      "track_id": "tr-v1",
+      "name": "Video 1",
+      "track_type": "video",
+      "muted": false,
+      "locked": false,
+      "order_index": 0
+    },
+    {
+      "type": "UpdateTrack",
+      "track_id": "tr-v1",
+      "name": "V1",
+      "muted": true
+    },
+    {
+      "type": "InsertClip",
+      "track_id": "tr-v1",
+      "asset_id": "ast-0001",
+      "timeline_start_tick": 0,
+      "source_in_tick": 1001,
+      "source_out_tick": 4004,
+      "fps_num": 24000,
+      "fps_den": 1001
+    },
+    {
+      "type": "SplitClip",
+      "clip_id": "clip-0001",
+      "at_tick": 1001
+    },
+    {
+      "type": "TrimClip",
+      "clip_id": "clip-0001",
+      "timeline_start_tick": 0,
+      "duration_ticks": 2002
+    },
+    {
+      "type": "MoveClip",
+      "clip_id": "clip-0001",
+      "timeline_start_tick": 1001
+    },
+    {
+      "type": "DeleteClip",
+      "clip_id": "clip-0001"
+    },
+    {
+      "type": "SetTransform",
+      "clip_id": "clip-0001",
+      "transform": {
+        "x": 10.5,
+        "y": -20,
+        "scale": 1.25,
+        "opacity": 0.75,
+        "rotation": 90
+      }
+    },
+    {
+      "type": "SetTransform",
+      "clip_id": "clip-0001",
+      "transform": {}
+    },
+    {
+      "type": "SetVolume",
+      "clip_id": "clip-0001",
+      "volume": 0
+    },
+    {
+      "type": "SetVolume",
+      "clip_id": "clip-0001",
+      "volume": 1.0
+    },
+    {
+      "type": "AddText",
+      "track_id": "tr-t1",
+      "text": "Hello NEXUS",
+      "timeline_start_tick": 1001,
+      "duration_ticks": 3003
+    },
+    {
+      "type": "AddEffect",
+      "clip_id": "clip-0001",
+      "effect_type": "brightness",
+      "parameters": {
+        "intensity": 0.5
+      }
+    },
+    {
+      "type": "AddEffect",
+      "clip_id": "clip-0001",
+      "effect_type": "blur",
+      "parameters": {
+        "intensity": 0.2,
+        "preset": "soft"
+      }
+    },
+    {
+      "type": "AddTransition",
+      "left_clip_id": "clip-0001",
+      "right_clip_id": "clip-0002",
+      "transition_type": "cross_dissolve",
+      "duration_ticks": 1001
+    }
+  ],
+  "invalid": [
+    {
+      "expect": "UnknownProperty",
+      "envelope_extra": {
+        "shell": "echo hi"
+      },
+      "command": {
+        "type": "DeleteClip",
+        "clip_id": "clip-0001"
+      }
+    },
+    {
+      "expect": "UnknownProperty",
+      "command": {
+        "type": "DeleteClip",
+        "clip_id": "clip-0001",
+        "cascade": true
+      }
+    },
+    {
+      "expect": "UnknownProperty",
+      "command": {
+        "type": "SetTransform",
+        "clip_id": "clip-0001",
+        "transform": {
+          "crop": 10
+        }
+      }
+    },
+    {
+      "expect": "UnknownProperty",
+      "command": {
+        "type": "AddEffect",
+        "clip_id": "clip-0001",
+        "effect_type": "brightness",
+        "parameters": {
+          "intensity": 0.5,
+          "radius": 3
+        }
+      }
+    },
+    {
+      "expect": "UnsupportedCommand",
+      "command": {
+        "type": "DeleteTrack",
+        "track_id": "tr-v1"
+      }
+    },
+    {
+      "expect": "InvalidSchemaVersion",
+      "schema_version": "2.0",
+      "command": {
+        "type": "DeleteClip",
+        "clip_id": "clip-0001"
+      }
+    },
+    {
+      "expect": "InvalidCorrelationId",
+      "correlation_id": "x",
+      "command": {
+        "type": "DeleteClip",
+        "clip_id": "clip-0001"
+      }
+    },
+    {
+      "expect": "InvalidRevision",
+      "expected_revision": -1,
+      "command": {
+        "type": "DeleteClip",
+        "clip_id": "clip-0001"
+      }
+    },
+    {
+      "expect": "InvalidId",
+      "command": {
+        "type": "DeleteClip",
+        "clip_id": "../escape"
+      }
+    },
+    {
+      "expect": "InvalidTick",
+      "command": {
+        "type": "SplitClip",
+        "clip_id": "clip-0001",
+        "at_tick": 1001.5
+      }
+    },
+    {
+      "expect": "InvalidTick",
+      "command": {
+        "type": "SplitClip",
+        "clip_id": "clip-0001",
+        "at_tick": -1001
+      }
+    },
+    {
+      "expect": "UnalignedTick",
+      "command": {
+        "type": "SplitClip",
+        "clip_id": "clip-0001",
+        "at_tick": 1002
+      },
+      "context_only": true
+    },
+    {
+      "expect": "InvalidRange",
+      "command": {
+        "type": "InsertClip",
+        "track_id": "tr-v1",
+        "asset_id": "ast-0001",
+        "timeline_start_tick": 0,
+        "source_in_tick": 2002,
+        "source_out_tick": 2002,
+        "fps_num": 30000,
+        "fps_den": 1001
+      },
+      "context_only": true
+    },
+    {
+      "expect": "InvalidRange",
+      "command": {
+        "type": "InsertClip",
+        "track_id": "tr-v1",
+        "asset_id": "ast-0001",
+        "timeline_start_tick": 0,
+        "source_in_tick": 0,
+        "source_out_tick": 2002,
+        "fps_num": 30000,
+        "fps_den": 1001
+      },
+      "asset_duration_ticks": 1001,
+      "context_only": true
+    },
+    {
+      "expect": "InvalidTick",
+      "command": {
+        "type": "InsertClip",
+        "track_id": "tr-v1",
+        "asset_id": "ast-0001",
+        "timeline_start_tick": 0,
+        "source_in_tick": 0,
+        "source_out_tick": 9007199254740992,
+        "fps_num": 30000,
+        "fps_den": 1001
+      }
+    },
+    {
+      "expect": "InvalidRationalFps",
+      "command": {
+        "type": "InsertClip",
+        "track_id": "tr-v1",
+        "asset_id": "ast-0001",
+        "timeline_start_tick": 0,
+        "source_in_tick": 0,
+        "source_out_tick": 1001,
+        "fps_num": 30000,
+        "fps_den": 0
+      }
+    },
+    {
+      "expect": "InvalidRationalFps",
+      "command": {
+        "type": "InsertClip",
+        "track_id": "tr-v1",
+        "asset_id": "ast-0001",
+        "timeline_start_tick": 0,
+        "source_in_tick": 0,
+        "source_out_tick": 1001,
+        "fps_num": 240001,
+        "fps_den": 1001
+      }
+    },
+    {
+      "expect": "InvalidRationalFps",
+      "command": {
+        "type": "InsertClip",
+        "track_id": "tr-v1",
+        "asset_id": "ast-0001",
+        "timeline_start_tick": 0,
+        "source_in_tick": 0,
+        "source_out_tick": 1001,
+        "fps_num": 1000,
+        "fps_den": 1
+      },
+      "context_only": true
+    },
+    {
+      "expect": "InvalidPayload",
+      "command": {
+        "type": "CreateTrack",
+        "track_id": "tr-v1",
+        "name": "",
+        "track_type": "video"
+      }
+    },
+    {
+      "expect": "InvalidPayload",
+      "command": {
+        "type": "CreateTrack",
+        "track_id": "tr-v1",
+        "name": "V1",
+        "track_type": "effect"
+      }
+    },
+    {
+      "expect": "InvalidPayload",
+      "command": {
+        "type": "CreateTrack",
+        "track_id": "tr-v1",
+        "name": "V1",
+        "track_type": "video",
+        "order_index": -1
+      }
+    },
+    {
+      "expect": "InvalidPayload",
+      "command": {
+        "type": "CreateTrack",
+        "track_id": "tr-v1",
+        "name": "V1",
+        "track_type": "video",
+        "muted": "true"
+      }
+    },
+    {
+      "expect": "InvalidPayload",
+      "command": {
+        "type": "SetVolume",
+        "clip_id": "clip-0001",
+        "volume": 4.1
+      }
+    },
+    {
+      "expect": "InvalidPayload",
+      "command": {
+        "type": "SetTransform",
+        "clip_id": "clip-0001",
+        "transform": {
+          "opacity": 1.1
+        }
+      }
+    },
+    {
+      "expect": "InvalidPayload",
+      "command": {
+        "type": "SetTransform",
+        "clip_id": "clip-0001",
+        "transform": {
+          "scale": 0
+        }
+      }
+    },
+    {
+      "expect": "InvalidPayload",
+      "command": {
+        "type": "SetTransform",
+        "clip_id": "clip-0001",
+        "transform": {
+          "rotation": 361
+        }
+      }
+    },
+    {
+      "expect": "InvalidPayload",
+      "command": {
+        "type": "SetTransform",
+        "clip_id": "clip-0001",
+        "transform": {
+          "x": 1000000001
+        }
+      }
+    },
+    {
+      "expect": "InvalidPayload",
+      "command": {
+        "type": "AddText",
+        "track_id": "tr-t1",
+        "text": "",
+        "timeline_start_tick": 0,
+        "duration_ticks": 1001
+      }
+    },
+    {
+      "expect": "InvalidPayload",
+      "command": {
+        "type": "AddText",
+        "track_id": "tr-t1",
+        "text": "Title",
+        "timeline_start_tick": 0,
+        "duration_ticks": 0
+      }
+    },
+    {
+      "expect": "UnsupportedEffect",
+      "command": {
+        "type": "AddEffect",
+        "clip_id": "clip-0001",
+        "effect_type": "arbitrary_filter",
+        "parameters": {
+          "intensity": 0.5
+        }
+      }
+    },
+    {
+      "expect": "InvalidPayload",
+      "command": {
+        "type": "AddEffect",
+        "clip_id": "clip-0001",
+        "effect_type": "brightness",
+        "parameters": {
+          "intensity": 1.5
+        }
+      }
+    },
+    {
+      "expect": "InvalidPayload",
+      "command": {
+        "type": "AddEffect",
+        "clip_id": "clip-0001",
+        "effect_type": "brightness",
+        "parameters": {
+          "preset": "ultra"
+        }
+      }
+    },
+    {
+      "expect": "UnsupportedTransition",
+      "command": {
+        "type": "AddTransition",
+        "left_clip_id": "clip-0001",
+        "right_clip_id": "clip-0002",
+        "transition_type": "morph",
+        "duration_ticks": 1001
+      }
+    }
+  ]
+}

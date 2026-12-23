@@ -9,7 +9,7 @@
   "properties": {
     "schema_version": { "const": "1.0" },
     "correlation_id": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{3,127}$" },
-    "expected_revision": { "type": "integer", "minimum": 0 },
+    "expected_revision": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
     "command": {
       "type": "object",
       "additionalProperties": false,
@@ -28,11 +28,11 @@
           "properties": {
             "type": { "const": "CreateTrack" },
             "track_id": { "$ref": "#/$defs/id" },
-            "name": { "type": "string", "minLength": 1, "maxLength": 80 },
-            "track_type": { "enum": ["video", "audio", "overlay", "text"] },
+            "name": { "$ref": "#/$defs/name" },
+            "track_type": { "$ref": "#/$defs/track_type" },
             "muted": { "type": "boolean" },
             "locked": { "type": "boolean" },
-            "order_index": { "type": "integer", "minimum": 0 }
+            "order_index": { "$ref": "#/$defs/bounded_integer" }
           },
           "required": ["type", "track_id", "name", "track_type"],
           "additionalProperties": false,
@@ -42,10 +42,10 @@
           "properties": {
             "type": { "const": "UpdateTrack" },
             "track_id": { "$ref": "#/$defs/id" },
-            "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+            "name": { "$ref": "#/$defs/name" },
             "muted": { "type": "boolean" },
             "locked": { "type": "boolean" },
-            "order_index": { "type": "integer", "minimum": 0 }
+            "order_index": { "$ref": "#/$defs/bounded_integer" }
           },
           "required": ["type", "track_id"],
           "additionalProperties": false,
@@ -59,8 +59,8 @@
             "timeline_start_tick": { "$ref": "#/$defs/tick" },
             "source_in_tick": { "$ref": "#/$defs/tick" },
             "source_out_tick": { "$ref": "#/$defs/tick" },
-            "fps_num": { "type": "integer", "minimum": 1 },
-            "fps_den": { "type": "integer", "minimum": 1 }
+            "fps_num": { "$ref": "#/$defs/fps_num" },
+            "fps_den": { "$ref": "#/$defs/fps_den" }
           },
           "required": ["type", "track_id", "asset_id", "timeline_start_tick", "source_in_tick", "source_out_tick", "fps_num", "fps_den"],
           "additionalProperties": false,
@@ -81,7 +81,7 @@
             "type": { "const": "TrimClip" },
             "clip_id": { "$ref": "#/$defs/id" },
             "timeline_start_tick": { "$ref": "#/$defs/tick" },
-            "duration_ticks": { "type": "integer", "minimum": 1 }
+            "duration_ticks": { "$ref": "#/$defs/positive_tick" }
           },
           "required": ["type", "clip_id", "timeline_start_tick", "duration_ticks"],
           "additionalProperties": false,
@@ -115,11 +115,11 @@
               "additionalProperties": false,
               "unevaluatedProperties": false,
               "properties": {
-                "x": { "type": "number" },
-                "y": { "type": "number" },
-                "scale": { "type": "number", "minimum": 0 },
+                "x": { "type": "number", "minimum": -1000000000, "maximum": 1000000000 },
+                "y": { "type": "number", "minimum": -1000000000, "maximum": 1000000000 },
+                "scale": { "type": "number", "exclusiveMinimum": 0, "maximum": 100 },
                 "opacity": { "type": "number", "minimum": 0, "maximum": 1 },
-                "rotation": { "type": "number" }
+                "rotation": { "type": "number", "minimum": -360, "maximum": 360 }
               }
             }
           },
@@ -141,9 +141,9 @@
           "properties": {
             "type": { "const": "AddText" },
             "track_id": { "$ref": "#/$defs/id" },
-            "text": { "type": "string", "minLength": 1, "maxLength": 500 },
+            "text": { "$ref": "#/$defs/text" },
             "timeline_start_tick": { "$ref": "#/$defs/tick" },
-            "duration_ticks": { "type": "integer", "minimum": 1 }
+            "duration_ticks": { "$ref": "#/$defs/positive_tick" }
           },
           "required": ["type", "track_id", "text", "timeline_start_tick", "duration_ticks"],
           "additionalProperties": false,
@@ -153,14 +153,17 @@
           "properties": {
             "type": { "const": "AddEffect" },
             "clip_id": { "$ref": "#/$defs/id" },
-            "effect_type": { "type": "string", "minLength": 1, "maxLength": 64 },
+            "effect_type": {
+              "enum": ["brightness", "contrast", "saturation", "blur", "grayscale", "sharpen", "vignette"]
+            },
             "parameters": {
               "type": "object",
               "additionalProperties": false,
               "unevaluatedProperties": false,
+              "required": ["intensity"],
               "properties": {
                 "intensity": { "type": "number", "minimum": 0, "maximum": 1 },
-                "preset": { "type": "string", "maxLength": 64 }
+                "preset": { "enum": ["default", "soft", "strong"] }
               }
             }
           },
@@ -174,7 +177,7 @@
             "left_clip_id": { "$ref": "#/$defs/id" },
             "right_clip_id": { "$ref": "#/$defs/id" },
             "transition_type": { "enum": ["cross_dissolve", "dip_to_black", "wipe_left", "slide", "cut"] },
-            "duration_ticks": { "type": "integer", "minimum": 1 }
+            "duration_ticks": { "$ref": "#/$defs/positive_tick" }
           },
           "required": ["type", "left_clip_id", "right_clip_id", "transition_type", "duration_ticks"],
           "additionalProperties": false,
@@ -185,6 +188,13 @@
   },
   "$defs": {
     "id": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{1,63}$" },
-    "tick": { "type": "integer", "minimum": 0 }
+    "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+    "text": { "type": "string", "minLength": 1, "maxLength": 500 },
+    "track_type": { "enum": ["video", "audio", "overlay", "text"] },
+    "bounded_integer": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+    "tick": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+    "positive_tick": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+    "fps_num": { "type": "integer", "minimum": 1, "maximum": 240000 },
+    "fps_den": { "type": "integer", "minimum": 1, "maximum": 100000 }
   }
 }
