@@ -588,11 +588,15 @@ export function StoreProvider({ children, seedState }: { children: ReactNode; se
     try {
       let outcome: TimelineApplyOutcome;
       switch (action.type) {
-        case 'timeline/createTrack':
+        case 'timeline/createTrack': {
+          const count = (timelineService.snapshot?.tracks.filter((t) => t.kind === action.kind).length ?? 0) + 1;
+          const label = { video: 'V', audio: 'A', text: 'T', overlay: 'OV' }[action.kind];
           outcome = await timelineService.createTrack(
-            action.name?.trim() || `${action.kind[0]!.toUpperCase()}${action.kind.slice(1)} track`,
+            action.name?.trim() || `${label}${count} ${action.kind[0]!.toUpperCase()}${action.kind.slice(1)}`,
             action.kind,
           );
+          break;
+        }
           break;
         case 'timeline/toggleMute': {
           const track = tl.tracks.find((t) => t.id === action.trackId);

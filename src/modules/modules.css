@@ -307,3 +307,5 @@
 .nx-inspector-edit { display: flex; flex-direction: column; gap: var(--nx-space-2); margin-top: var(--nx-space-3); }
 .nx-inspector-row { display: flex; align-items: center; gap: var(--nx-space-2); }
 .nx-inspector-row .nx-input, .nx-inspector-row .nx-select { flex: 1; min-width: 0; }
+.nx-editor-bin .nx-tabs { overflow-x: auto; flex-wrap: nowrap; scrollbar-width: thin; }
+.nx-editor-bin .nx-tab { flex: 0 0 auto; }
