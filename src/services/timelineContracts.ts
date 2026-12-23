@@ -41,6 +41,12 @@ export const INVALIDATION_SCOPES = [
   'affected_ranges', 'none', 'sequence_full', 'asset_resolution', 'unknown',
 ] as const;
 export const EVENT_TIMESTAMP_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/;
+/** JSON Schema format name declared by schemas/timeline-event.schema.json for
+ *  event timestamps. Schema consumers MUST register a format assertion with
+ *  this exact name backed by isValidEventTimestamp (calendar-valid UTC
+ *  microsecond check) before compiling; the regex pattern alone accepts
+ *  impossible dates such as 2026-02-30 and hour 24. */
+export const EVENT_TIMESTAMP_FORMAT = 'nexus-utc-microsecond';
 
 /** Exact structured errors owned by M3 asset resolution (docs/TIMELINE_CONTRACT.md §9). */
 export const ASSET_RESOLUTION_ERRORS = [

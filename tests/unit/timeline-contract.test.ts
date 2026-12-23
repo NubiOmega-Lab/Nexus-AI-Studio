@@ -7,6 +7,7 @@ import {
   ASSET_RESOLUTION_ERRORS,
   CONTRACT_MAX_INTEGER,
   EFFECT_TYPES,
+  EVENT_TIMESTAMP_FORMAT,
   INVALIDATION_SCOPES,
   M4_RENDER_BOUNDARY_ERRORS,
   MAX_FPS_DEN,
@@ -21,6 +22,7 @@ import {
   assertPageTokenBinding,
   assertSnapshotConsistency,
   computeAffectedRanges,
+  isValidEventTimestamp,
   parsePageToken,
   validateRuntimeConstraints,
   validateStructuredError,
@@ -80,6 +82,10 @@ const fixtures = JSON.parse(
  *  The TS runtime validator remains a separate layer; context_only fixtures are
  *  statically valid here and only fail with runtime context (see fixture tests). */
 const ajv = new Ajv2020({ strict: false, allErrors: true });
+// Register the contract's custom timestamp format assertion before compiling:
+// calendar-valid UTC microseconds, identical to the TS validator. Without it
+// ajv would accept impossible dates the pattern cannot exclude (2026-02-30).
+ajv.addFormat(EVENT_TIMESTAMP_FORMAT, isValidEventTimestamp);
 const validateCommandSchema = ajv.compile(commandSchema as object);
 const validateSnapshotSchema = ajv.compile(snapshotSchema as object);
 const validateEventSchema = ajv.compile(eventSchema as object);
@@ -677,6 +683,12 @@ describe('M3 round 2 — event and error consistency (GPT fix 6)', () => {
     expect(assertEventContract({ ...changed, timestamp: '2026-12-23T24:00:00.000001Z' }))
       .toMatchObject({ ok: false, code: 'InvalidTimestamp' });
     expect(assertEventContract({ ...changed, timestamp: '2024-02-29T23:59:59.999999Z' }).ok).toBe(true);
+    // Ajv/schema parity: the registered nexus-utc-microsecond format assertion
+    // must reject the same impossible calendar values as the TS validator.
+    expect(schemaErrors(validateEventSchema, { ...changed, timestamp: '2026-02-30T12:00:00.000001Z' }).length).toBeGreaterThan(0);
+    expect(schemaErrors(validateEventSchema, { ...changed, timestamp: '2026-12-23T24:00:00.000001Z' }).length).toBeGreaterThan(0);
+    expect(schemaErrors(validateEventSchema, { ...changed, timestamp: '2024-02-29T23:59:59.999999Z' })).toEqual([]);
+    expect(contractDoc).toContain('nexus-utc-microsecond');
   });
 
   it('structured errors require retryable and never leak filesystem paths', () => {

@@ -320,7 +320,9 @@
     },
     "timestamp": {
       "type": "string",
-      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{6}Z$"
+      "format": "nexus-utc-microsecond",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{6}Z$",
+      "": "Custom format assertion: consumers MUST register 'nexus-utc-microsecond' as a calendar-valid UTC microsecond check (YYYY-MM-DDTHH:mm:ss.ffffffZ, real month lengths/leap years, hour < 24, minute/second < 60, leap seconds rejected) before compiling. The pattern alone accepts impossible dates; parity with the TS validator requires the registered format."
     },
     "tick": {
       "type": "integer",
