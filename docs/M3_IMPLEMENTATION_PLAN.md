@@ -83,7 +83,7 @@ review instead of being silently decided.
   M3.8 migrates mutations to the native gateway and reconciles from pinned
   snapshots. Slice 1 leaves it untouched.
 - TS tests: `tests/unit/timeline-contract.test.ts` proves ajv Draft 2020-12 +
-  TS fixture parity (15 valid, 33 invalid of which 5 `context_only`).
+  TS fixture parity (15 valid, 33 invalid of which 4 `context_only`).
   Rust parity is slice 1's job (M3.1).
 
 ## 2. Dependency map

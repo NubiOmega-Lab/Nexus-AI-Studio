@@ -5,6 +5,7 @@ pub mod media;
 pub mod models;
 pub mod path_policy;
 pub mod process;
+pub mod timeline;
 
 use std::sync::{Arc, Mutex};
 
