@@ -1,5 +1,5 @@
 {
-  "$comment": "Shared M3 timeline contract fixtures. Consumed by TS contract tests, structural JSON Schema checks, and intended as parity input for the future Rust native validator (M3 implementation PR). Ticks are canonical sequence ticks for 30000/1001 (fps_den = 1001). Entries with context_only=true depend on runtime context (sequence timebase alignment, source range vs asset duration, FPS ratio) that static JSON Schema cannot express; they must be rejected by the TS validator and the future Rust validator, while all other invalid entries must also fail JSON Schema.",
+  "$comment": "Shared M3 timeline contract fixtures. Valid entries pass ajv Draft 2020-12 schema validation and the TS validator. Invalid entries fail both, except context_only entries: those are statically valid schema instances that only fail with runtime context (sequence timebase, asset source duration, FPS ratio), which a static schema cannot express; TS context tests reject them here and Rust integration tests must close the same context in the M3 implementation PR. Rust parity is not yet proven.",
   "timebase": {
     "fps_num": 30000,
     "fps_den": 1001
@@ -238,8 +238,8 @@
         "fps_num": 30000,
         "fps_den": 1001
       },
-      "asset_duration_ticks": 1001,
-      "context_only": true
+      "context_only": true,
+      "asset_source_duration_ticks": 1001
     },
     {
       "expect": "InvalidTick",

@@ -57,13 +57,21 @@ export const M4_RENDER_BOUNDARY_ERRORS = [
   { code: 'OutputExists', message: 'Render output path already exists and overwrite is disabled', retryable: false },
 ] as const;
 
+/** Snapshot pagination limits (contract §7). The 4 MiB bound is PER PAGE
+ *  (one serialized response), never a whole-snapshot bound: a snapshot whose
+ *  total exceeds one page is paginated, not rejected. maxClipsPerPage /
+ *  maxItemsPerPage bound one page of a collection; total_items in the
+ *  pagination block reports the whole collection size. */
 export const SNAPSHOT_LIMITS = {
   maxTracks: 64,
-  maxClips: 2000,
-  maxItems: 5000,
-  maxBytes: 4 * 1024 * 1024,
+  maxClipsPerPage: 2000,
+  maxItemsPerPage: 5000,
+  maxPageBytes: 4 * 1024 * 1024,
   maxAffectedIds: MAX_AFFECTED_IDS,
 } as const;
+
+export const SNAPSHOT_COLLECTIONS = ['clips', 'texts', 'effects', 'transitions'] as const;
+export type SnapshotCollection = (typeof SNAPSHOT_COLLECTIONS)[number];
 
 /** Frame-accurate rational timebase: ticks_per_second = fps_num, ticks_per_frame = fps_den.
  *  Sequence FPS is the sole authority for timeline positions and durations. */
@@ -96,8 +104,9 @@ export interface CommandEnvelope {
 export interface ValidationContext {
   timebase?: Timebase;
   current_revision?: number;
-  /** Canonical sequence ticks of the referenced asset, used to bound source_out_tick. */
-  assetDurationTicks?: number;
+  /** Asset duration in SOURCE-MEDIA ticks (source timebase), used to bound
+   *  source_out_tick before any conversion to canonical sequence ticks. */
+  assetSourceDurationTicks?: number;
 }
 
 export type ContractValidationError =
@@ -149,6 +158,11 @@ export const COMMAND_PAYLOADS: Record<TimelineCommandType, CommandPayloadSpec> =
 
 const ID_FIELDS = ['track_id', 'clip_id', 'asset_id', 'left_clip_id', 'right_clip_id'] as const;
 const TICK_FIELDS = ['at_tick', 'timeline_start_tick', 'source_in_tick', 'source_out_tick', 'duration_ticks'] as const;
+/** Timeline-position fields are canonical sequence ticks (aligned to sequence fps_den).
+ *  source_in_tick/source_out_tick are source-media ticks (aligned to the clip's
+ *  source fps_den). See contract §3. */
+const SEQUENCE_TICK_FIELDS = ['at_tick', 'timeline_start_tick', 'duration_ticks'] as const;
+const SOURCE_TICK_FIELDS = ['source_in_tick', 'source_out_tick'] as const;
 const BOOL_FIELDS = ['muted', 'locked'] as const;
 const TRANSFORM_KEYS = new Set(['x', 'y', 'scale', 'opacity', 'rotation']);
 const PARAMETER_KEYS = new Set(['intensity', 'preset']);
@@ -209,7 +223,9 @@ function gcd(a: number, b: number): number {
   return x;
 }
 
-/** source_in_tick is inclusive, source_out_tick is end-exclusive. */
+/** Source-media duration: source_in_tick inclusive, source_out_tick end-exclusive,
+ *  both in source-media ticks. This is NOT duration_ticks (canonical sequence
+ *  ticks) when source and sequence FPS differ. */
 export function sourceDurationTicks(sourceInTick: number, sourceOutTick: number): number {
   if (!isTick(sourceInTick) || !isTick(sourceOutTick) || sourceOutTick <= sourceInTick) {
     throw new RangeError('source_out_tick must exceed source_in_tick');
@@ -217,7 +233,7 @@ export function sourceDurationTicks(sourceInTick: number, sourceOutTick: number)
   return sourceOutTick - sourceInTick;
 }
 
-/** Deterministic rational conversion from source canonical ticks to sequence canonical ticks.
+/** Deterministic rational conversion from source-media ticks to canonical sequence ticks.
  *  Uses gcd-reduced integer arithmetic and truncates (floor) to the preceding sequence frame boundary.
  *  Rust implementations MUST use i128 intermediates and reject results above the shared ceiling. */
 export function convertSourceTickToSequenceTick(
@@ -286,11 +302,29 @@ export function validateCommandEnvelope(envelope: CommandEnvelope, context: Vali
       return { ok: false, code: 'InvalidId', detail: `Invalid ${key}` };
     }
   }
+  // The rational timebase is validated BEFORE any alignment modulo: an invalid
+  // timebase (e.g. fps_den = 0) must never reach a `% fps_den` computation.
+  if (context.timebase && !isValidRationalFps(context.timebase.fps_num, context.timebase.fps_den)) {
+    return { ok: false, code: 'InvalidRationalFps', detail: 'sequence timebase is not a valid rational FPS' };
+  }
   for (const key of TICK_FIELDS) {
-    if (key in cmd) {
-      if (!isTick(cmd[key])) return { ok: false, code: 'InvalidTick', detail: `${key} must be a non-negative safe integer tick <= ${MAX_TICK}` };
-      if (context.timebase && (cmd[key] as number) % context.timebase.fps_den !== 0) {
-        return { ok: false, code: 'UnalignedTick', detail: `${key} is not on a frame boundary for ${context.timebase.fps_num}/${context.timebase.fps_den}` };
+    if (key in cmd && !isTick(cmd[key])) {
+      return { ok: false, code: 'InvalidTick', detail: `${key} must be a non-negative safe integer tick <= ${MAX_TICK}` };
+    }
+  }
+  if (context.timebase) {
+    for (const key of SEQUENCE_TICK_FIELDS) {
+      if (key in cmd && (cmd[key] as number) % context.timebase.fps_den !== 0) {
+        return { ok: false, code: 'UnalignedTick', detail: `${key} is not on a sequence frame boundary for ${context.timebase.fps_num}/${context.timebase.fps_den}` };
+      }
+    }
+  }
+  // Source ticks align to the SOURCE frame boundary (clip fps_den), which is
+  // validated as a rational FPS below before this modulo is trusted: guard here.
+  if (isValidRationalFps(cmd.fps_num, cmd.fps_den)) {
+    for (const key of SOURCE_TICK_FIELDS) {
+      if (key in cmd && (cmd[key] as number) % (cmd.fps_den as number) !== 0) {
+        return { ok: false, code: 'UnalignedTick', detail: `${key} is not on a source frame boundary for ${String(cmd.fps_num)}/${String(cmd.fps_den)}` };
       }
     }
   }
@@ -317,9 +351,19 @@ export function validateCommandEnvelope(envelope: CommandEnvelope, context: Vali
     if ((cmd.source_out_tick as number) <= (cmd.source_in_tick as number)) {
       return { ok: false, code: 'InvalidRange', detail: 'source_out_tick must exceed source_in_tick (end-exclusive)' };
     }
-    if (context.assetDurationTicks !== undefined
-      && (cmd.source_out_tick as number) > context.assetDurationTicks) {
-      return { ok: false, code: 'InvalidRange', detail: 'source_out_tick exceeds asset duration in canonical sequence ticks' };
+    if (context.assetSourceDurationTicks !== undefined
+      && (cmd.source_out_tick as number) > context.assetSourceDurationTicks) {
+      return { ok: false, code: 'InvalidRange', detail: 'source_out_tick exceeds asset duration in source-media ticks' };
+    }
+    // The converted canonical duration must be positive: a source range that
+    // collapses to zero sequence frames cannot be inserted.
+    if (context.timebase && isValidRationalFps(cmd.fps_num, cmd.fps_den)) {
+      const src = { fps_num: cmd.fps_num as number, fps_den: cmd.fps_den as number };
+      const duration = convertSourceTickToSequenceTick(cmd.source_out_tick as number, src, context.timebase)
+        - convertSourceTickToSequenceTick(cmd.source_in_tick as number, src, context.timebase);
+      if (duration <= 0) {
+        return { ok: false, code: 'InvalidRange', detail: 'source range converts to zero canonical sequence frames' };
+      }
     }
   }
   if (type === 'TrimClip' && (cmd.duration_ticks as number) <= 0) {
@@ -415,25 +459,37 @@ export function assertSnapshotConsistency(snapshot: unknown, requestedRevision?:
   if (!Array.isArray(tracks) || !Array.isArray(clips)) {
     return { ok: false, code: 'InvalidPayload', detail: 'tracks and clips must be arrays' };
   }
-  if (tracks.length > SNAPSHOT_LIMITS.maxTracks || clips.length > SNAPSHOT_LIMITS.maxClips) {
-    return { ok: false, code: 'SnapshotTooLarge', detail: 'snapshot exceeds contract limits; pagination is required' };
+  if (tracks.length > SNAPSHOT_LIMITS.maxTracks || clips.length > SNAPSHOT_LIMITS.maxClipsPerPage) {
+    return { ok: false, code: 'SnapshotTooLarge', detail: 'one snapshot page exceeds per-page limits; pagination is mandatory' };
   }
   for (const key of ['texts', 'effects', 'transitions'] as const) {
     const items = s[key];
     if (!Array.isArray(items)) return { ok: false, code: 'InvalidPayload', detail: `${key} must be an array` };
-    if (items.length > SNAPSHOT_LIMITS.maxItems) {
-      return { ok: false, code: 'SnapshotTooLarge', detail: `${key} exceeds contract limits; pagination is required` };
+    if (items.length > SNAPSHOT_LIMITS.maxItemsPerPage) {
+      return { ok: false, code: 'SnapshotTooLarge', detail: `${key} page exceeds per-page limits; pagination is mandatory` };
     }
   }
   if ('pagination' in s && s.pagination !== undefined) {
     const pg = s.pagination as Record<string, unknown> | null;
-    if (!pg || typeof pg !== 'object' || typeof pg.page_token !== 'string'
-      || !assertPageTokenBinding(pg.page_token, token)) {
-      return { ok: false, code: 'InvalidRevision', detail: 'pagination page_token is not bound to the pinned snapshot_token' };
+    if (!pg || typeof pg !== 'object' || Array.isArray(pg)) {
+      return { ok: false, code: 'InvalidPayload', detail: 'pagination must be an object keyed by collection' };
     }
-    if (pg.has_more === true && (typeof pg.next_page_token !== 'string'
-      || !assertPageTokenBinding(pg.next_page_token, token))) {
-      return { ok: false, code: 'InvalidRevision', detail: 'next_page_token is not bound to the pinned snapshot_token' };
+    for (const collection of SNAPSHOT_COLLECTIONS) {
+      const info = pg[collection] as Record<string, unknown> | undefined;
+      if (!info || typeof info !== 'object') {
+        return { ok: false, code: 'InvalidPayload', detail: `pagination.${collection} is required` };
+      }
+      if (typeof info.page_token !== 'string' || !assertPageTokenBinding(info.page_token, token, collection)) {
+        return { ok: false, code: 'InvalidRevision', detail: `pagination.${collection}.page_token is not bound to the pinned snapshot and collection` };
+      }
+      if (info.has_more === true && (typeof info.next_page_token !== 'string'
+        || !assertPageTokenBinding(info.next_page_token, token, collection))) {
+        return { ok: false, code: 'InvalidRevision', detail: `pagination.${collection}.next_page_token is not bound to the pinned snapshot and collection` };
+      }
+      const pageItems = collection === 'clips' ? clips : (s[collection] as unknown[]);
+      if (!isTick(info.total_items) || (info.total_items as number) < pageItems.length) {
+        return { ok: false, code: 'InvalidPayload', detail: `pagination.${collection}.total_items is inconsistent with the page` };
+      }
     }
   }
   let lastOrder = -1;
@@ -450,10 +506,18 @@ export function assertSnapshotConsistency(snapshot: unknown, requestedRevision?:
     if (!trackIds.has(String(clip.track_id))) {
       return { ok: false, code: 'InvalidPayload', detail: 'clip references a track outside its sequence snapshot' };
     }
+    // duration_ticks is canonical sequence ticks: converted source endpoints,
+    // NOT the source-media tick difference (they differ across FPS).
+    const clipSrc = { fps_num: clip.fps_num as number, fps_den: clip.fps_den as number };
+    const seqFps = { fps_num: seq.fps_num as number, fps_den: seq.fps_den as number };
     if (!isTick(clip.timeline_start_tick) || !isTick(clip.source_in_tick) || !isTick(clip.source_out_tick)
+      || !isValidRationalFps(clipSrc.fps_num, clipSrc.fps_den)
       || (clip.source_out_tick as number) <= (clip.source_in_tick as number)
-      || clip.duration_ticks !== (clip.source_out_tick as number) - (clip.source_in_tick as number)) {
-      return { ok: false, code: 'InvalidRange', detail: 'clip tick range or duration is inconsistent' };
+      || (clip.source_in_tick as number) % clipSrc.fps_den !== 0
+      || (clip.source_out_tick as number) % clipSrc.fps_den !== 0
+      || clip.duration_ticks !== convertSourceTickToSequenceTick(clip.source_out_tick as number, clipSrc, seqFps)
+        - convertSourceTickToSequenceTick(clip.source_in_tick as number, clipSrc, seqFps)) {
+      return { ok: false, code: 'InvalidRange', detail: 'clip source range or canonical duration is inconsistent' };
     }
     if ((clip.timeline_start_tick as number) % (seq.fps_den as number) !== 0) {
       return { ok: false, code: 'UnalignedTick', detail: 'clip timeline_start_tick is not aligned to sequence frame boundary' };
@@ -466,12 +530,93 @@ export function assertSnapshotConsistency(snapshot: unknown, requestedRevision?:
   return { ok: true };
 }
 
-/** Pagination pages must carry the exact snapshot_token of the pinned revision. */
-export function assertPageTokenBinding(pageToken: string, snapshotToken: string): boolean {
-  return typeof pageToken === 'string' && pageToken.startsWith(`${snapshotToken}:`);
+/** Page token format: "<snapshot_token>:<collection>:<cursor>" where
+ *  snapshot_token is "<sequence_id>:r<revision>" and cursor is the decimal
+ *  start offset inside that collection. A token is bound to exactly one
+ *  sequence, revision and collection; cross-snapshot or cross-collection
+ *  use is invalid. */
+export function parsePageToken(
+  pageToken: unknown,
+  snapshotToken: string,
+  collection: SnapshotCollection,
+): { ok: true; cursor: number } | { ok: false; code: 'InvalidRevision'; detail: string } {
+  const prefix = `${snapshotToken}:${collection}:`;
+  if (typeof pageToken !== 'string' || !pageToken.startsWith(prefix)) {
+    return { ok: false, code: 'InvalidRevision', detail: 'page token is not bound to this snapshot and collection' };
+  }
+  const cursorText = pageToken.slice(prefix.length);
+  if (!/^(0|[1-9][0-9]*)$/.test(cursorText)) {
+    return { ok: false, code: 'InvalidRevision', detail: 'page token cursor must be a non-negative decimal offset' };
+  }
+  const cursor = Number(cursorText);
+  if (!Number.isSafeInteger(cursor) || cursor > CONTRACT_MAX_INTEGER) {
+    return { ok: false, code: 'InvalidRevision', detail: 'page token cursor exceeds the shared integer ceiling' };
+  }
+  return { ok: true, cursor };
 }
 
-/** Consumer-side event invariant check: event is a hint carrying revision and range/scope. */
+export function assertPageTokenBinding(
+  pageToken: string,
+  snapshotToken: string,
+  collection: SnapshotCollection,
+): boolean {
+  return parsePageToken(pageToken, snapshotToken, collection).ok;
+}
+
+/** Calendar-valid ISO-8601 UTC microsecond timestamp check. The regex alone
+ *  accepts impossible dates (2026-02-30, hour 24); components are round-tripped
+ *  through Date.UTC so only real calendar values pass. Leap seconds rejected. */
+export function isValidEventTimestamp(value: unknown): value is string {
+  if (typeof value !== 'string' || !EVENT_TIMESTAMP_PATTERN.test(value)) return false;
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})\.(\d{6})Z$/.exec(value);
+  if (!m) return false;
+  const [, y, mo, d, h, mi, s] = m.map(Number) as unknown as number[];
+  const date = new Date(Date.UTC(y!, mo! - 1, d!, h!, mi!, s!));
+  return date.getUTCFullYear() === y && date.getUTCMonth() === mo! - 1 && date.getUTCDate() === d
+    && date.getUTCHours() === h && date.getUTCMinutes() === mi && date.getUTCSeconds() === s;
+}
+
+const UNSAFE_PATH = /(?:[A-Za-z]:\\|\\\\|file:\/\/|\/(?:home|Users|var|etc|tmp)\/|\.\.\/)/;
+
+/** Structured contract error shape shared by command rejection, snapshot read
+ *  and asset resolution: retryable is required on every structured error, and
+ *  message must never leak an absolute filesystem path or secret. */
+export interface StructuredContractError {
+  code: string;
+  message: string;
+  retryable: boolean;
+  correlation_id: string;
+  asset_id?: string;
+  sequence_id?: string;
+  revision?: number;
+}
+
+export function validateStructuredError(error: unknown): ContractCheckResult {
+  if (!error || typeof error !== 'object' || Array.isArray(error)) {
+    return { ok: false, code: 'InvalidPayload', detail: 'error must be an object' };
+  }
+  const e = error as Record<string, unknown>;
+  if (typeof e.code !== 'string' || e.code.length < 1 || e.code.length > 64) {
+    return { ok: false, code: 'InvalidPayload', detail: 'error.code is required' };
+  }
+  if (typeof e.message !== 'string' || e.message.length < 1 || e.message.length > 240
+    || UNSAFE_PATH.test(e.message)) {
+    return { ok: false, code: 'InvalidPayload', detail: 'error.message must be safe and contain no filesystem path' };
+  }
+  if (typeof e.retryable !== 'boolean') {
+    return { ok: false, code: 'InvalidPayload', detail: 'error.retryable is required on every structured error' };
+  }
+  if (typeof e.correlation_id !== 'string' || !CORR.test(e.correlation_id)) {
+    return { ok: false, code: 'InvalidCorrelationId', detail: 'error.correlation_id is invalid' };
+  }
+  return { ok: true };
+}
+
+/** Consumer-side event invariant check: event is a hint carrying revision and range/scope.
+ *  Scope/range mutual exclusion: invalidation_scope is "affected_ranges" if and only if
+ *  affected_ranges is present and non-empty; every other scope forbids affected_ranges.
+ *  timeline.command.rejected never creates a revision: revision === actual_revision,
+ *  scope "none", affected_ids empty, no affected_ranges, no previous_revision. */
 export function assertEventContract(event: unknown): ContractCheckResult {
   if (!event || typeof event !== 'object' || Array.isArray(event)) {
     return { ok: false, code: 'InvalidPayload', detail: 'event must be an object' };
@@ -483,27 +628,210 @@ export function assertEventContract(event: unknown): ContractCheckResult {
   if (!(TIMELINE_EVENT_TYPES as readonly string[]).includes(e.event_type as string)) {
     return { ok: false, code: 'InvalidPayload', detail: 'unknown event_type' };
   }
-  if (typeof e.timestamp !== 'string' || !EVENT_TIMESTAMP_PATTERN.test(e.timestamp)) {
-    return { ok: false, code: 'InvalidTimestamp', detail: 'timestamp must be ISO-8601 UTC with 6 fractional digits' };
+  if (!isValidEventTimestamp(e.timestamp)) {
+    return { ok: false, code: 'InvalidTimestamp', detail: 'timestamp must be a calendar-valid ISO-8601 UTC instant with 6 fractional digits' };
   }
-  if (!isTick(e.revision)) return { ok: false, code: 'InvalidRevision', detail: 'event requires an explicit new revision' };
+  if (!isTick(e.revision)) return { ok: false, code: 'InvalidRevision', detail: 'event requires an explicit revision' };
   if (!Array.isArray(e.affected_ids) || e.affected_ids.length > SNAPSHOT_LIMITS.maxAffectedIds) {
     return { ok: false, code: 'InvalidPayload', detail: 'affected_ids must be a bounded array' };
   }
-  if ('invalidation_scope' in e && !(INVALIDATION_SCOPES as readonly string[]).includes(e.invalidation_scope as string)) {
+  if (!(INVALIDATION_SCOPES as readonly string[]).includes(e.invalidation_scope as string)) {
     return { ok: false, code: 'InvalidPayload', detail: 'unknown invalidation_scope' };
   }
-  if ('affected_ranges' in e) {
+  const hasRanges = 'affected_ranges' in e && e.affected_ranges !== undefined;
+  if (hasRanges) {
     const ranges = e.affected_ranges;
-    if (!Array.isArray(ranges)) return { ok: false, code: 'InvalidPayload', detail: 'affected_ranges must be an array' };
+    if (!Array.isArray(ranges) || ranges.length === 0) {
+      return { ok: false, code: 'InvalidRange', detail: 'affected_ranges must be a non-empty array when present' };
+    }
     for (const range of ranges as Array<Record<string, unknown>>) {
       if (!isTick(range.start_tick) || !isTick(range.end_tick) || (range.end_tick as number) <= (range.start_tick as number)) {
         return { ok: false, code: 'InvalidRange', detail: 'affected_ranges require start_tick inclusive < end_tick exclusive' };
       }
     }
   }
-  if (!('affected_ranges' in e) && !('invalidation_scope' in e)) {
-    return { ok: false, code: 'InvalidPayload', detail: 'event must declare affected_ranges or invalidation_scope' };
+  if ((e.invalidation_scope === 'affected_ranges') !== hasRanges) {
+    return { ok: false, code: 'InvalidPayload', detail: 'invalidation_scope affected_ranges requires ranges; other scopes forbid them' };
+  }
+  if (e.event_type === 'timeline.command.rejected') {
+    if (e.invalidation_scope !== 'none' || hasRanges || (e.affected_ids as unknown[]).length !== 0
+      || 'previous_revision' in e || e.revision !== e.actual_revision
+      || !isTick(e.expected_revision) || !isTick(e.actual_revision)
+      || typeof e.error_code !== 'string' || e.error_code.length === 0) {
+      return { ok: false, code: 'InvalidPayload', detail: 'rejected event must carry the unchanged actual revision, scope none, empty affected_ids and no ranges' };
+    }
+    return { ok: true };
+  }
+  // Change events create exactly one new revision.
+  if (!isTick(e.previous_revision) || (e.previous_revision as number) >= (e.revision as number)) {
+    return { ok: false, code: 'InvalidRevision', detail: 'change event requires previous_revision below the new revision' };
   }
   return { ok: true };
+}
+
+/** Runtime-context contract (contract §5.10): the state a native command handler
+ *  must load inside its transaction before applying context-dependent rules.
+ *  These rules cannot be expressed by static JSON Schema or fixtures; the TS
+ *  helper below is the consumer-side statement of the contract, and the Rust
+ *  implementation must prove the same rules in integration tests. */
+export interface RuntimeClipContext {
+  clip_id: string;
+  track_id: string;
+  timeline_start_tick: number;
+  duration_ticks: number;
+  source_in_tick: number;
+  source_out_tick: number;
+  fps_num: number;
+  fps_den: number;
+  asset_source_duration_ticks: number;
+}
+
+export interface RuntimeContext {
+  timebase: Timebase;
+  tracks: Array<{ track_id: string; locked: boolean }>;
+  clips: RuntimeClipContext[];
+}
+
+export type RuntimeConstraintResult = { ok: true } | { ok: false; code: string; detail: string };
+
+function clipRange(clip: RuntimeClipContext): { start: number; end: number } {
+  return { start: clip.timeline_start_tick, end: clip.timeline_start_tick + clip.duration_ticks };
+}
+
+function overlaps(a: { start: number; end: number }, b: { start: number; end: number }): boolean {
+  return a.start < b.end && b.start < a.end;
+}
+
+export function validateRuntimeConstraints(
+  command: { type: string; [key: string]: unknown },
+  context: RuntimeContext,
+): RuntimeConstraintResult {
+  const fail = (code: string, detail: string): RuntimeConstraintResult => ({ ok: false, code, detail });
+  if (!isValidRationalFps(context.timebase.fps_num, context.timebase.fps_den)) {
+    return fail('InvalidRationalFps', 'sequence timebase is not a valid rational FPS');
+  }
+  const trackOf = (id: unknown) => context.tracks.find((tr) => tr.track_id === id);
+  const clipOf = (id: unknown) => context.clips.find((c) => c.clip_id === id);
+  const locked = (trackId: unknown) => trackOf(trackId)?.locked === true;
+
+  const checkPlacement = (trackId: unknown, range: { start: number; end: number }, excludeClipId?: string) => {
+    if (locked(trackId)) return fail('TrackLocked', 'target track is locked');
+    for (const other of context.clips) {
+      if (other.track_id !== trackId || other.clip_id === excludeClipId) continue;
+      if (overlaps(range, clipRange(other))) {
+        return fail('ConstraintViolation', 'clip would overlap a neighbour on the same track');
+      }
+    }
+    return { ok: true } as RuntimeConstraintResult;
+  };
+
+  switch (command.type) {
+    case 'InsertClip': {
+      const src = { fps_num: command.fps_num as number, fps_den: command.fps_den as number };
+      if (!isValidRationalFps(src.fps_num, src.fps_den)) return fail('InvalidRationalFps', 'source FPS invalid');
+      const duration = convertSourceTickToSequenceTick(command.source_out_tick as number, src, context.timebase)
+        - convertSourceTickToSequenceTick(command.source_in_tick as number, src, context.timebase);
+      if (duration <= 0) return fail('InvalidRange', 'source range converts to zero canonical frames');
+      const start = command.timeline_start_tick as number;
+      return checkPlacement(command.track_id, { start, end: start + duration });
+    }
+    case 'MoveClip': {
+      const clip = clipOf(command.clip_id);
+      if (!clip) return fail('ClipNotFound', 'clip does not exist');
+      const start = command.timeline_start_tick as number;
+      return checkPlacement(clip.track_id, { start, end: start + clip.duration_ticks }, clip.clip_id);
+    }
+    case 'TrimClip': {
+      const clip = clipOf(command.clip_id);
+      if (!clip) return fail('ClipNotFound', 'clip does not exist');
+      const start = command.timeline_start_tick as number;
+      const duration = command.duration_ticks as number;
+      // Source handles: the trimmed canonical range must stay inside the asset's
+      // converted canonical extent; handles are never extended beyond the asset.
+      const src = { fps_num: clip.fps_num, fps_den: clip.fps_den };
+      const assetCanonical = convertSourceTickToSequenceTick(clip.asset_source_duration_ticks, src, context.timebase);
+      const headDelta = start - clip.timeline_start_tick;
+      const newSourceInCanonical = convertSourceTickToSequenceTick(clip.source_in_tick, src, context.timebase) + headDelta;
+      if (newSourceInCanonical < 0 || newSourceInCanonical + duration > assetCanonical) {
+        return fail('ConstraintViolation', 'trim would exceed the asset source handles');
+      }
+      return checkPlacement(clip.track_id, { start, end: start + duration }, clip.clip_id);
+    }
+    case 'SplitClip': {
+      const clip = clipOf(command.clip_id);
+      if (!clip) return fail('ClipNotFound', 'clip does not exist');
+      if (locked(clip.track_id)) return fail('TrackLocked', 'target track is locked');
+      const at = command.at_tick as number;
+      const range = clipRange(clip);
+      if (at <= range.start || at >= range.end) {
+        return fail('ConstraintViolation', 'split point must lie strictly inside the clip range');
+      }
+      return { ok: true };
+    }
+    case 'DeleteClip':
+    case 'SetTransform':
+    case 'SetVolume':
+    case 'AddEffect': {
+      const clip = clipOf(command.clip_id);
+      if (!clip) return fail('ClipNotFound', 'clip does not exist');
+      if (locked(clip.track_id)) return fail('TrackLocked', 'target track is locked');
+      return { ok: true };
+    }
+    case 'AddText': {
+      if (locked(command.track_id)) return fail('TrackLocked', 'target track is locked');
+      return { ok: true };
+    }
+    case 'AddTransition': {
+      const left = clipOf(command.left_clip_id);
+      const right = clipOf(command.right_clip_id);
+      if (!left || !right) return fail('ClipNotFound', 'transition clip does not exist');
+      if (left.clip_id === right.clip_id || left.track_id !== right.track_id) {
+        return fail('ConstraintViolation', 'transition clips must be distinct clips on the same track');
+      }
+      if (locked(left.track_id)) return fail('TrackLocked', 'target track is locked');
+      const leftRange = clipRange(left);
+      if (leftRange.end !== right.timeline_start_tick) {
+        return fail('ConstraintViolation', 'transition clips must be adjacent (left end = right start)');
+      }
+      // Handles, in canonical ticks: left tail handle is the converted asset
+      // extent beyond left.source_out; right head handle is the converted
+      // source_in. Each must cover half the transition duration (ceil).
+      const half = Math.ceil((command.duration_ticks as number) / 2);
+      const leftSrc = { fps_num: left.fps_num, fps_den: left.fps_den };
+      const rightSrc = { fps_num: right.fps_num, fps_den: right.fps_den };
+      const leftHandle = convertSourceTickToSequenceTick(left.asset_source_duration_ticks, leftSrc, context.timebase)
+        - convertSourceTickToSequenceTick(left.source_out_tick, leftSrc, context.timebase);
+      const rightHandle = convertSourceTickToSequenceTick(right.source_in_tick, rightSrc, context.timebase);
+      if (leftHandle < half || rightHandle < half) {
+        return fail('ConstraintViolation', 'insufficient source handle for transition duration');
+      }
+      return { ok: true };
+    }
+    default:
+      return { ok: true };
+  }
+}
+
+/** Invalidation range for a range-changing command: the union of the clip's old
+ *  and new timeline ranges (merged when they overlap or touch). */
+export function computeAffectedRanges(
+  command: { type: string; [key: string]: unknown },
+  context: RuntimeContext,
+): Array<{ start_tick: number; end_tick: number }> {
+  const clip = context.clips.find((c) => c.clip_id === command.clip_id);
+  if (!clip) return [];
+  const oldRange = clipRange(clip);
+  let newRange = oldRange;
+  if (command.type === 'MoveClip') {
+    const start = command.timeline_start_tick as number;
+    newRange = { start, end: start + clip.duration_ticks };
+  } else if (command.type === 'TrimClip') {
+    const start = command.timeline_start_tick as number;
+    newRange = { start, end: start + (command.duration_ticks as number) };
+  } else if (command.type === 'DeleteClip') {
+    return [{ start_tick: oldRange.start, end_tick: oldRange.end }];
+  }
+  const start = Math.min(oldRange.start, newRange.start);
+  const end = Math.max(oldRange.end, newRange.end);
+  return [{ start_tick: start, end_tick: end }];
 }
