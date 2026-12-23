@@ -975,3 +975,83 @@ fn ipc_handlers_typed_closed_and_safe_errors() {
     assert_eq!(undone["revision"], 2);
     fx.cleanup();
 }
+
+#[test]
+fn hardening_bounds_oversized_stored_json_and_rejects_path_like_ids() {
+    // M3.9: stored JSON is size-bounded before parsing, so a corrupt or
+    // hostile database row cannot force unbounded memory use during
+    // history validation / snapshot reads. Trailing whitespace keeps the
+    // JSON syntactically valid, proving the bound (not the parser) rejects.
+    let mut fx = setup("hardening");
+    fx.create_track("tr-v1", "video");
+
+    // Path-like asset id and unknown command are rejected by the allowlist
+    // validator before any filesystem or SQL use.
+    let rejection = fx.apply_err(json!({
+        "type": "InsertClip", "track_id": "tr-v1",
+        "asset_id": "../../etc/passwd", "timeline_start_tick": 0,
+        "source_in_tick": 0, "source_out_tick": 5005,
+        "fps_num": 30000, "fps_den": 1001,
+    }));
+    assert_eq!(rejection.error.code, TimelineErrorCode::InvalidId);
+    let rejection = fx.apply_err(json!({ "type": "DeleteTrack", "track_id": "tr-v1" }));
+    assert_eq!(rejection.error.code, TimelineErrorCode::UnsupportedCommand);
+    let rejection = fx.apply_err(json!({
+        "type": "InsertClip", "track_id": "tr-v1", "asset_id": "ast-0001",
+        "timeline_start_tick": 0, "source_in_tick": 0, "source_out_tick": 5005,
+        "fps_num": 30000, "fps_den": 1001, "path": "C:\\secret\\clip.mp4",
+    }));
+    assert_eq!(rejection.error.code, TimelineErrorCode::UnknownProperty);
+
+    // Oversized (but valid) history JSON: recovery refuses as corrupt.
+    {
+        let mut store = fx.db.timeline_store();
+        store
+            .connection_mut()
+            .execute(
+                "UPDATE history_commands SET command_json = command_json || printf('%.*c', 2097152, ' ') WHERE sequence_id = ?1",
+                [fx.sequence_id.as_str()],
+            )
+            .unwrap();
+    }
+    let err = timeline_recover(&mut fx.db, &fx.sequence_id).unwrap_err();
+    assert_eq!(err.code, TimelineErrorCode::Internal);
+    {
+        let mut store = fx.db.timeline_store();
+        store
+            .connection_mut()
+            .execute(
+                "UPDATE history_commands SET command_json = rtrim(command_json) WHERE sequence_id = ?1",
+                [fx.sequence_id.as_str()],
+            )
+            .unwrap();
+    }
+    timeline_recover(&mut fx.db, &fx.sequence_id).unwrap();
+
+    // Oversized (but valid) materialized snapshot JSON: pinned read fails
+    // structured instead of parsing unbounded input.
+    {
+        let mut store = fx.db.timeline_store();
+        store
+            .connection_mut()
+            .execute(
+                "UPDATE timeline_snapshot_revisions SET snapshot_json = snapshot_json || printf('%.*c', 33554433, ' ') WHERE sequence_id = ?1 AND revision = ?2",
+                (fx.sequence_id.clone(), fx.revision),
+            )
+            .unwrap();
+    }
+    let err = timeline_get_snapshot(
+        &mut fx.db,
+        &SnapshotRequest {
+            sequence_id: fx.sequence_id.clone(),
+            correlation_id: "corr-hardening-snap".into(),
+            revision: Some(fx.revision),
+            pages: None,
+            page_size: None,
+        },
+    )
+    .unwrap_err();
+    assert_eq!(err.error.code, "RevisionUnavailable");
+    assert!(!err.error.message.contains('\\'));
+    fx.cleanup();
+}

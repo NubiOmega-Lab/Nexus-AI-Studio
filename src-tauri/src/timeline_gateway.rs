@@ -37,6 +37,16 @@ use crate::timeline_store::TimelineState;
 
 type Result<T> = std::result::Result<T, TimelineError>;
 
+/// M3.9 stored-JSON bounds: rows are size-capped in SQL before they reach
+/// memory or a JSON parser, so corrupt/hostile database content cannot
+/// force unbounded allocation during history validation or snapshot
+/// reads. Legitimate rows are far below these caps (command payloads are
+/// contract-bounded; a materialized state above 32 MiB would need tens of
+/// thousands of items, beyond the snapshot pagination design point).
+const MAX_HISTORY_JSON_BYTES: i64 = 1024 * 1024;
+const MAX_STORED_SNAPSHOT_BYTES: i64 = 32 * 1024 * 1024;
+const MAX_ASSET_METADATA_BYTES: i64 = 256 * 1024;
+
 fn err<T>(code: TimelineErrorCode, message: &str) -> Result<T> {
     Err(TimelineError::new(code, message))
 }
@@ -900,8 +910,8 @@ fn load_materialized(
 ) -> Result<Option<TimelineState>> {
     let json: Option<String> = map_sql(
         conn.query_row(
-            "SELECT snapshot_json FROM timeline_snapshot_revisions WHERE sequence_id = ?1 AND revision = ?2",
-            params![sequence_id, revision],
+            "SELECT CASE WHEN length(snapshot_json) > ?3 THEN '' ELSE snapshot_json END FROM timeline_snapshot_revisions WHERE sequence_id = ?1 AND revision = ?2",
+            params![sequence_id, revision, MAX_STORED_SNAPSHOT_BYTES],
             |r| r.get(0),
         )
         .optional(),
@@ -921,8 +931,8 @@ fn load_materialized(
 fn asset_metadata(conn: &Connection, asset_id: &str) -> Result<Option<String>> {
     map_sql(
         conn.query_row(
-            "SELECT metadata_json FROM assets WHERE id = ?1",
-            params![asset_id],
+            "SELECT CASE WHEN length(metadata_json) > ?2 THEN '{}' ELSE metadata_json END FROM assets WHERE id = ?1",
+            params![asset_id, MAX_ASSET_METADATA_BYTES],
             |r| r.get::<_, String>(0),
         )
         .optional(),
@@ -2015,13 +2025,21 @@ fn make_rejection(
 // History chain validation / recovery (M3.5)
 // ---------------------------------------------------------------------------
 
-fn load_history(conn: &Connection, sequence_id: &str) -> Result<Vec<HistoryRow>> {
+fn load_history(
+    conn: &Connection,
+    sequence_id: &str,
+    current_revision: i64,
+) -> Result<Vec<HistoryRow>> {
+    // Bounded replay: at most one row per revision can be legitimate, so
+    // fetch at most revision+2 rows (the +2 lets validation detect extra
+    // corrupt rows) and cap each JSON column in SQL before allocation.
+    let limit = current_revision.saturating_add(2).max(1);
     let mut stmt = map_sql(
-        conn.prepare("SELECT id, command_type, command_json, inverse_command_json, command_history_version, pre_revision, post_revision, status FROM history_commands WHERE sequence_id = ?1 ORDER BY post_revision"),
+        conn.prepare("SELECT id, command_type, CASE WHEN length(command_json) > ?3 THEN '' ELSE command_json END, CASE WHEN length(inverse_command_json) > ?3 THEN '' ELSE inverse_command_json END, command_history_version, pre_revision, post_revision, status FROM history_commands WHERE sequence_id = ?1 ORDER BY post_revision LIMIT ?2"),
         "History query failed",
     )?;
     let rows = map_sql(
-        stmt.query_map(params![sequence_id], |r| {
+        stmt.query_map(params![sequence_id, limit, MAX_HISTORY_JSON_BYTES], |r| {
             Ok(HistoryRow {
                 id: r.get(0)?,
                 command_type: r.get(1)?,
@@ -2063,6 +2081,9 @@ struct HistoryChain {
 /// Any defect is a structured error and nothing is applied (no partial
 /// recovery). A new normal command after undo clears the redo branch.
 fn validate_history_chain(rows: Vec<HistoryRow>, current_revision: i64) -> Result<HistoryChain> {
+    if rows.len() as i64 > current_revision.saturating_add(1) {
+        return corrupt();
+    }
     let mut undo_stack: Vec<usize> = Vec::new();
     let mut redo_stack: Vec<usize> = Vec::new();
     let mut previous_post: Option<i64> = None;
@@ -2081,6 +2102,11 @@ fn validate_history_chain(rows: Vec<HistoryRow>, current_revision: i64) -> Resul
             return corrupt();
         }
         previous_post = Some(row.post_revision);
+        if row.command_json.len() as i64 > MAX_HISTORY_JSON_BYTES
+            || row.inverse_command_json.len() as i64 > MAX_HISTORY_JSON_BYTES
+        {
+            return corrupt();
+        }
         let parsed: HistoryCommandJson = serde_json::from_str(&row.command_json).map_err(|_| {
             TimelineError::new(
                 TimelineErrorCode::Internal,
@@ -2362,7 +2388,7 @@ pub fn timeline_apply_command(
 
     // History must be sound before appending to it (corrupt/unsupported
     // history stops mutation with a structured error, no partial write).
-    if let Err(e) = load_history(&tx, sequence_id)
+    if let Err(e) = load_history(&tx, sequence_id, actual)
         .and_then(|rows| validate_history_chain(rows, actual).map(|_| ()))
     {
         return Err(reject(e));
@@ -2536,7 +2562,7 @@ fn timeline_undo_redo(
         e.revision = Some(actual);
         return Err(reject(e));
     }
-    let chain = match load_history(&tx, sequence_id)
+    let chain = match load_history(&tx, sequence_id, actual)
         .and_then(|rows| validate_history_chain(rows, actual))
     {
         Ok(chain) => chain,
@@ -2697,7 +2723,10 @@ pub fn timeline_recover(db: &mut Database, sequence_id: &str) -> Result<Timeline
             "Sequence does not exist",
         )
     })?;
-    let chain = validate_history_chain(load_history(&tx, sequence_id)?, state.sequence.revision)?;
+    let chain = validate_history_chain(
+        load_history(&tx, sequence_id, state.sequence.revision)?,
+        state.sequence.revision,
+    )?;
     validate_state(&tx, &state)?;
     materialize_snapshot(&tx, &state, true)?;
     let report = TimelineRecoveryReport {

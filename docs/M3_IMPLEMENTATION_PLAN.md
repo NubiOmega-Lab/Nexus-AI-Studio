@@ -395,3 +395,60 @@ each is reversible by a GPT ruling without a schema change unless noted.
   and the sequence exists; otherwise the structured error alone is
   returned (with a server-generated correlation id when the client's was
   invalid). Errors never contain absolute paths or secrets.
+
+## 11. Slice 3 (M3.8 UI integration + M3.9 hardening)
+
+Implemented in `src/services/timelineService.ts` (typed boundary),
+`src/state/store.tsx` (native dispatch, optimistic state, rollback,
+serialized mutation queue, snapshot reconciliation, project bind/recovery),
+`src/modules/Editor.tsx` (sync status, add track, inspector
+volume/transform/effect/transition controls), `src/services/bridge.ts`
+(`invokeNativeRequest` for closed-`request` IPC + message sanitizer) and
+hardening bounds in `src-tauri/src/timeline_gateway.rs`. No contract,
+schema, fixture, `timelineContracts.ts`, migration or dependency change.
+
+- **Service**: envelope construction (schema version, correlation id,
+  expected revision from the reconciled snapshot), local contract
+  validation before IPC, revision tracking, pinned snapshot reads with
+  pagination-token following (bounded page count, progress and revision
+  checks), undo/redo, sequence creation, and structured error mapping
+  that re-sanitizes messages (no absolute paths or credential-like
+  tokens reach the UI). Applied commands reconcile from the pinned
+  snapshot at the new revision; if that read fails the commit is still
+  reported as applied with a separate `snapshotError`, never as a
+  failure the UI would roll back. `InvalidRevision` refreshes the
+  snapshot first, then throws a stale error carrying the actual
+  revision. Outside Tauri the service throws `NativeUnavailable`; the
+  browser UI keeps a clearly labelled local timeline and never claims
+  native persistence.
+- **UI migration**: in the native runtime every timeline mutation the UI
+  offers (create track, insert asset, split, trim, move, delete, title
+  text, track mute, volume, transform opacity, effect, transition,
+  undo/redo) goes through the gateway; UI ticks are sequence frames and
+  convert by `fps_den`. Optimistic state rolls back on rejection; stale
+  revisions reconcile from the refreshed snapshot with a safe message.
+  Mutations are serialized so revisions cannot race. Opening/creating/
+  duplicating a project binds (or creates) its native sequence; app
+  start re-opens the first project and reconciles from the pinned
+  snapshot (reload/recovery). Insert places a clip at the playhead, or
+  appends after the track end when the playhead range would overlap.
+  Text items cannot be edited/deleted directly (contract v1 has no such
+  command); the UI says so and Undo remains the removal path. Export and
+  decoded preview stay inactive in M3 (labelled M4).
+- **M3.9 audit**: command allowlist is closed (unknown commands and
+  unknown properties, including path fields, are rejected before any
+  SQL/filesystem use); asset/track/clip ids are pattern-validated, so
+  path-like ids never reach a path; all timeline SQL is parameterized
+  (the only `execute_raw` helper is test-fixture code, unreachable from
+  IPC); no shell execution, logging or credential handling exists in
+  the timeline path; structured errors contain no absolute paths and
+  the TS boundary re-sanitizes regardless; snapshot pages stay within
+  the contract item/byte bounds. Stored-JSON bounds were added: history
+  command/inverse JSON is capped at 1 MiB per column in SQL, history
+  replay fetches at most `revision + 2` rows, materialized snapshot
+  JSON is capped at 32 MiB and asset metadata at 256 KiB before
+  parsing; oversized rows surface as structured corruption /
+  `RevisionUnavailable`, never partial state. Remaining known limits:
+  snapshot retention still keeps every materialized revision (pruning
+  policy pending GPT), full-state load per command is O(sequence size),
+  and the B1–B7 interim decisions in §10 still await GPT rulings.
