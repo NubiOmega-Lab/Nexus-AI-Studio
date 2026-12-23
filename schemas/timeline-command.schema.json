@@ -1,0 +1,63 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/NubiOmega-Lab/Nexus-AI-Studio/schemas/timeline-command.schema.json",
+  "title": "NEXUS Timeline Command Envelope (M3 contract)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "correlation_id", "expected_revision", "command"],
+  "properties": {
+    "schema_version": { "const": "1.0" },
+    "correlation_id": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{3,127}$" },
+    "expected_revision": { "type": "integer", "minimum": 0 },
+    "command": {
+      "type": "object",
+      "required": ["type"],
+      "properties": {
+        "type": {
+          "enum": [
+            "CreateTrack", "UpdateTrack", "InsertClip", "SplitClip", "TrimClip", "MoveClip",
+            "DeleteClip", "SetTransform", "SetVolume", "AddText", "AddEffect", "AddTransition"
+          ]
+        },
+        "track_id": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{1,63}$" },
+        "clip_id": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{1,63}$" },
+        "asset_id": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{1,63}$" },
+        "left_clip_id": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{1,63}$" },
+        "right_clip_id": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{1,63}$" },
+        "at_tick": { "type": "integer", "minimum": 0 },
+        "timeline_start_tick": { "type": "integer", "minimum": 0 },
+        "source_in_tick": { "type": "integer", "minimum": 0 },
+        "source_out_tick": { "type": "integer", "minimum": 0 },
+        "duration_ticks": { "type": "integer", "minimum": 0 },
+        "delta_start": { "type": "integer", "minimum": 0 },
+        "delta_end": { "type": "integer", "minimum": 0 },
+        "fps_num": { "type": "integer", "minimum": 1 },
+        "fps_den": { "type": "integer", "minimum": 1 },
+        "muted": { "type": "boolean" },
+        "locked": { "type": "boolean" },
+        "volume": { "type": "number", "minimum": 0, "maximum": 4 },
+        "text": { "type": "string", "maxLength": 500 }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "type": { "const": "InsertClip" } }, "required": ["type"] },
+          "then": {
+            "required": ["track_id", "asset_id", "timeline_start_tick", "source_in_tick", "source_out_tick", "fps_num", "fps_den"]
+          }
+        },
+        {
+          "if": { "properties": { "type": { "const": "SplitClip" } }, "required": ["type"] },
+          "then": { "required": ["clip_id", "at_tick"] }
+        },
+        {
+          "if": { "properties": { "type": { "const": "MoveClip" } }, "required": ["type"] },
+          "then": { "required": ["clip_id", "timeline_start_tick"] }
+        },
+        {
+          "if": { "properties": { "type": { "const": "DeleteClip" } }, "required": ["type"] },
+          "then": { "required": ["clip_id"] }
+        }
+      ]
+    }
+  }
+}
