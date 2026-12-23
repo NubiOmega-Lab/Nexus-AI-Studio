@@ -27,6 +27,8 @@ Per `docs/UI_DESIGN_SYSTEM.md` §7.5, no UI framework was added solely for appea
 | `tauri` | `=2.13.1` | Windows WebView2 desktop shell and IPC runtime | MIT / Apache-2.0 |
 | `tauri-build` | `=2.8.1` | Build-time Tauri config/context generation | MIT / Apache-2.0 |
 | `serde`, `serde_json` | 1.0.219 / 1.0.140 | Typed IPC envelope serialization | MIT / Apache-2.0 |
+| `rusqlite` (bundled) | `=0.44.0` | Local SQLite persistence with bundled SQLite C library (no system SQLite dependency) | MIT |
+| `uuid` (v4) | `=1.30.0` | Collision-resistant project/checkpoint IDs | Apache-2.0 / MIT |
 
 Cargo.lock is generated and committed for reproducible Windows builds. Tauri capabilities grant only `core:default` (least privilege; no filesystem, shell or HTTP plugin).
 

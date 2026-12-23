@@ -1,7 +1,9 @@
-import { createContext, useContext, useEffect, useMemo, useReducer, type Dispatch, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useReducer, type Dispatch, type ReactNode } from 'react';
 import { createDemoState, createEmptyState, initialState } from '../data/fixtures';
 import type { ModuleId } from '../config/navigation';
-import type { AppState, Asset, Clip, RenderJob, Toast, TimelineState } from '../types/domain';
+import { isTauriRuntime, normalizeNativeError } from '../services/bridge';
+import { mapNativeProject, projectService } from '../services/projectService';
+import type { AppState, Asset, Clip, Project, RenderJob, Toast, TimelineState } from '../types/domain';
 
 export type Action =
   | { type: 'nav/select'; module: ModuleId }
@@ -47,6 +49,11 @@ export type Action =
   | { type: 'render/finish'; jobId: string; validation: 'passed' | 'failed'; actualSizeMb?: number }
   | { type: 'settings/update'; patch: Partial<AppState['settings']> }
   | { type: 'notifications/clear' }
+  | { type: 'native/hydrate'; projects: Project[]; activeProjectId: string | null }
+  | { type: 'native/projectUpsert'; project: Project; select?: boolean }
+  | { type: 'native/projectDelete'; projectId: string }
+  | { type: 'native/settings'; settings: Partial<AppState['settings']> }
+  | { type: 'native/error'; message: string }
   | { type: 'dialogs/openCreateProject' }
   | { type: 'dialogs/closeCreateProject' }
   | { type: 'toast/dismiss'; id: string };
@@ -344,6 +351,33 @@ export function reducer(state: AppState, action: Action): AppState {
       return { ...state, settings: { ...state.settings, ...action.patch }, activity: log(state, 'Settings', 'Settings updated') };
     case 'notifications/clear':
       return { ...state, notifications: state.notifications.map((n) => ({ ...n, read: true })) };
+    case 'native/hydrate':
+      return {
+        ...state,
+        projects: action.projects,
+        activeProjectId: action.activeProjectId,
+        assets: [],
+        selectedAssetId: null,
+        timeline: { ...state.timeline, clips: [], playheadTick: 0, selectedClipId: null, past: [], future: [], revision: 1 },
+      };
+    case 'native/projectUpsert': {
+      const others = state.projects.filter((p) => p.id !== action.project.id);
+      return {
+        ...state,
+        projects: [action.project, ...others],
+        activeProjectId: action.select ? action.project.id : state.activeProjectId,
+        timeline: action.select ? { ...state.timeline, clips: [], playheadTick: 0, selectedClipId: null, past: [], future: [], revision: 1 } : state.timeline,
+        activity: log(state, 'Dashboard', `Persisted project '${action.project.name}'`, 'success'),
+      };
+    }
+    case 'native/projectDelete': {
+      const remaining = state.projects.filter((p) => p.id !== action.projectId);
+      return { ...state, projects: remaining, activeProjectId: state.activeProjectId === action.projectId ? (remaining[0]?.id ?? null) : state.activeProjectId };
+    }
+    case 'native/settings':
+      return { ...state, settings: { ...state.settings, ...action.settings } };
+    case 'native/error':
+      return { ...state, toasts: toast(state, action.message, 'warning') };
     case 'dialogs/openCreateProject':
       return { ...state, createProjectDialog: true };
     case 'dialogs/closeCreateProject':
@@ -364,8 +398,10 @@ function isDemoMode(): boolean {
   return import.meta.env.DEV || new URLSearchParams(window.location.search).has('demo');
 }
 
+const NATIVE_SETTING_KEYS = new Set(['local_only', 'autosave_sec', 'ui_zoom', 'explicit_upload_consent', 'show_demo_badge', 'workspace']);
+
 export function StoreProvider({ children, seedState }: { children: ReactNode; seedState?: AppState }) {
-  const [state, dispatch] = useReducer(reducer, seedState ?? (isDemoMode() ? initialState : createEmptyState()), (seed) => {
+  const [state, baseDispatch] = useReducer(reducer, seedState ?? (isDemoMode() ? initialState : createEmptyState()), (seed) => {
     try {
       const raw = window.localStorage.getItem(STORAGE_KEY);
       if (raw) {
@@ -375,12 +411,89 @@ export function StoreProvider({ children, seedState }: { children: ReactNode; se
     } catch { /* fall back to typed fixtures */ }
     return seed;
   });
+  const native = isTauriRuntime();
+  const projectCount = state.projects.length;
+
+  const dispatch = useCallback<Dispatch<Action>>((action) => {
+    if (!native) {
+      baseDispatch(action);
+      return;
+    }
+    const fail = (error: unknown) => baseDispatch({ type: 'native/error', message: normalizeNativeError(error).message });
+    switch (action.type) {
+      case 'project/create':
+        projectService.createProject(action.name?.trim() || `Untitled Project ${projectCount + 1}`)
+          .then((rec) => baseDispatch({ type: 'native/projectUpsert', project: mapNativeProject(rec), select: true }))
+          .catch(fail);
+        return;
+      case 'project/open':
+        projectService.openProject(action.projectId)
+          .then((bundle) => baseDispatch({ type: 'native/projectUpsert', project: mapNativeProject(bundle.project, bundle.sequences[0]), select: true }))
+          .catch(fail);
+        return;
+      case 'project/duplicate':
+        projectService.duplicateProject(action.projectId, action.newName)
+          .then((rec) => baseDispatch({ type: 'native/projectUpsert', project: mapNativeProject(rec), select: true }))
+          .catch(fail);
+        return;
+      case 'project/delete':
+        projectService.deleteProject(action.projectId)
+          .then(() => baseDispatch({ type: 'native/projectDelete', projectId: action.projectId }))
+          .catch(fail);
+        return;
+      case 'settings/update':
+        baseDispatch(action);
+        for (const [key, value] of Object.entries(action.patch)) {
+          if (NATIVE_SETTING_KEYS.has(key)) {
+            projectService.setSetting(key, JSON.stringify(value)).catch(fail);
+          }
+        }
+        return;
+      default:
+        baseDispatch(action);
+    }
+  }, [native, projectCount]);
 
   useEffect(() => {
-    try { window.localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch { /* storage unavailable */ }
-  }, [state]);
+    if (!native) return;
+    projectService.listProjects()
+      .then((rows) => {
+        const projects = rows.map((row) => mapNativeProject(row));
+        baseDispatch({ type: 'native/hydrate', projects, activeProjectId: projects[0]?.id ?? null });
+      })
+      .catch(() => { /* keep current state if native load fails */ });
+    projectService.getSettings()
+      .then((raw) => {
+        const patch: Partial<AppState['settings']> = {};
+        for (const key of Object.keys(raw)) {
+          if (NATIVE_SETTING_KEYS.has(key)) {
+            (patch as Record<string, unknown>)[key] = raw[key];
+          }
+        }
+        if (Object.keys(patch).length) baseDispatch({ type: 'native/settings', settings: patch });
+      })
+      .catch(() => { /* defaults remain */ });
+  }, [native]);
 
-  const value = useMemo(() => ({ state, dispatch }), [state]);
+  useEffect(() => {
+    if (!native || !state.activeProjectId) return;
+    const intervalMs = Math.max(5, state.settings.autosaveSec) * 1000;
+    const timer = window.setInterval(() => {
+      projectService.autosaveCheckpoint(
+        state.activeProjectId!,
+        state.timeline.revision,
+        JSON.stringify({ timeline: state.timeline, settings: state.settings }),
+      ).catch(() => { /* retry on next autosave tick */ });
+    }, intervalMs);
+    return () => window.clearInterval(timer);
+  }, [native, state.activeProjectId, state.settings.autosaveSec, state.settings, state.timeline]);
+
+  useEffect(() => {
+    if (native) return; // SQLite is authoritative in the native desktop app.
+    try { window.localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch { /* storage unavailable */ }
+  }, [state, native]);
+
+  const value = useMemo(() => ({ state, dispatch }), [state, dispatch]);
   return <StoreContext.Provider value={value}>{children}</StoreContext.Provider>;
 }
 

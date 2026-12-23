@@ -20,10 +20,11 @@ export function Settings() {
   const s = state.settings;
 
   useEffect(() => {
+    if (runtimeInfo.runtime !== 'tauri') return;
     let active = true;
     nativeService.healthCheck().then((result) => { if (active) setHealth(result); }).catch(() => { if (active) setHealth(null); });
     return () => { active = false; };
-  }, []);
+  }, [runtimeInfo.runtime]);
 
   return (
     <div className="nx-module">

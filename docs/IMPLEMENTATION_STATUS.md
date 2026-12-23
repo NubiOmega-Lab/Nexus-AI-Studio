@@ -2,7 +2,7 @@
 
 Updated: 2026-12-22
 Scope of this update: **UI implementation phase (v1.3 approved visual system)** on Windows.
-Status: **UI implemented, built, launched and visually verified on Windows; Milestone 0 Tauri 2/Rust desktop shell passed.** Native persistence, media, render, provider and agent services remain unimplemented (see "Outstanding work").
+Status: **UI implemented, built, launched and visually verified on Windows; Milestones 0 (Tauri 2/Rust shell) and 1 (SQLite project persistence & recovery) passed.** Native media, render, provider, timeline engine and agent services remain unimplemented (see "Outstanding work").
 
 ## 1. Starting condition (audit)
 
@@ -120,6 +120,31 @@ Release build and installer evidence:
 
 **Milestone 0 exit gate: PASSED.** Tauri desktop window builds and launches on Windows; Dashboard/Editor/Settings load, navigation and keyboard shortcuts work; frontend (63 tests + 22 E2E) and Rust (9 tests, fmt, clippy) checks pass; least-privilege capability `core:default` only; no plaintext secrets or unauthenticated local HTTP server; Windows CI configured; screenshots and checksums recorded. Milestone 1 (SQLite persistence & recovery) is the next incomplete milestone.
 
+## 3c. Milestone 1 — Project persistence and recovery (2026-12-23, TDD)
+
+**Goal:** projects survive app restart and interrupted writes; native SQLite is authoritative in the Tauri desktop app.
+
+Implementation:
+- `migrations/0002_recovery.sql` (`app_settings`, `project_checkpoints`); `src-tauri/src/db.rs` runs embedded `0001` + `0002` migrations via `schema_migrations` table with `PRAGMA foreign_keys = ON`, WAL journal mode and busy timeout.
+- `Database` operations: `create_project`, `list_projects`, `open_project`, `save_project`, `rename_project`, `duplicate_project`, `delete_project`, `autosave_checkpoint` (keeps last 20), `recover_project`, `set_setting`/`get_settings`. Project root directories are canonical-containment checked under `%APPDATA%\com.nexus.aivideostudio\projects\`, with atomic `project.json` manifest writes (temp + rename) and a default 1920×1080 / 30 fps sequence. Secret-like setting keys are rejected (`PermissionDenied`); all queries are parameterized; no media blobs or secrets in SQLite.
+- `src-tauri/src/commands.rs`: 11 typed IPC commands (`project_*`, `settings_*`) validating envelope schema/correlation ID; frontend boundary `src/services/projectService.ts` wired into `src/state/store.tsx` for Tauri runtime (web preview keeps localStorage/fixtures so browser E2E remain deterministic). Native autosave writes checkpoints every `autosaveSec` (default 10s).
+
+TDD evidence (Windows):
+
+| Command | Result | Exit code |
+|---|---|---|
+| `src-tauri/tests/persistence.rs` (RED → GREEN) + `cargo test` | **13 Rust tests pass** (6 unit + 7 integration): repeatable migrations, FK enforcement, WAL, Unicode/spaces CRUD across reopen, checkpoint recovery after corrupt manifest, secret-key & traversal rejection | 0 |
+| `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` | Clean | 0 |
+| `tests/unit/project-service.test.ts` (RED → GREEN) + `cmd /c npm run verify` | **16 test files / 66 TS tests pass**, Vite build OK | 0 |
+| `cmd /c npx playwright test` | **22 E2E pass**, 0 axe WCAG AA violations | 0 |
+| `cmd /c npm run tauri:build` | Release `nexus-desktop.exe`; NSIS `NEXUS AI Video Studio_1.3.0_x64-setup.exe` (2.66 MiB), SHA-256 `21308A4AD4495537E2D3AA0C7DE271A75CE2BF6BA53D776AC046A848ACBBCCB7` | 0 |
+| `python scripts/tauri_m1_smoke.py` | Real desktop app: created `QA Persistence Épisode 01`, closed app (`WM_CLOSE`), relaunched → project and active context persisted; Unicode `É` (U+00C9) confirmed in SQLite and manifest | 0 |
+| `python scripts/verify_sqlite.py <appdata>/nexus.db` (read-only) | Migrations `0001`, `0002`; 1 project with Unicode name; 1 sequence `Main 1920×1080 30/1 timebase 1000`; manifest `project.json` present | 0 |
+
+Screenshots: `docs/screenshots/tauri-m1-before-create.png`, `tauri-m1-after-create.png`, `tauri-m1-after-reopen.png` (reviewed visually).
+
+**Milestone 1 exit gate: PASSED.** Create → close → reopen persists project and settings; interrupted/corrupt manifest recovery restores last valid checkpoint; Unicode and space paths verified; migrations repeatable. Remaining for later milestones: timeline command engine wired to native DB, real media/render/providers. Note: active UI activity feed is still in-memory (not part of M1 gate); autosave checkpoints are written by the native service every 10 seconds.
+
 ## 4. Honest scope limits of this phase
 
 The following interactions currently run against a **typed local UI state/service boundary** (`src/state/store.tsx`) with clearly labeled demo fixtures in dev mode; they are **not** backed by native SQLite/FFmpeg/provider implementations yet (only `app_info`/`app_health` are live Rust IPC commands):
@@ -134,7 +159,7 @@ The following interactions currently run against a **typed local UI state/servic
 ## 5. Outstanding work (next phases)
 
 1. **Milestone 0 (done):** Tauri 2 shell + Rust workspace + typed IPC gateway, least-privilege capabilities, CI and unsigned NSIS preview installer verified above. Remaining foundation work: installer/signing for public release, structured persistent audit/log files and clean-machine install testing (Milestone 12).
-2. **Phase 1–2:** SQLite migrations (`migrations/0001_initial_schema.sql`), project manifest/persistence, autosave/recovery, safe media import with FFprobe, proxies, thumbnails and waveform extraction.
+2. **Milestone 1 (done) + Milestone 2 (next):** SQLite migrations, project manifest/persistence, autosave/recovery verified above. Next: safe media import with FFprobe, proxies, thumbnails and waveform extraction.
 3. **Phase 3–4:** Native timeline command gateway with revision validation and undo/redo serialization; proxy playback; FFmpeg process manager (argument arrays, cancellation, atomic output, FFprobe verification).
 4. **Phase 5–6:** Real template instantiation/slot validation; uploaded audio processing; Gemini TTS adapter verified against current official API docs.
 5. **Phase 7–8:** Provider Hub adapters with Windows Credential Manager/DPAPI secrets; typed editing plan validation; transcription/scene detection and vertical crop export for Clipper.
