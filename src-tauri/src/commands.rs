@@ -1,4 +1,5 @@
-use std::sync::Mutex;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
 use serde_json::Value;
@@ -6,10 +7,13 @@ use tauri::State;
 
 use crate::db::Database;
 use crate::ipc::{validate_envelope, Envelope, RpcError, SCHEMA_VERSION};
+use crate::media::{MediaJob, MediaService, NativeAsset};
 use crate::models::{Checkpoint, ProjectBundle, ProjectRecord, RecoveryReport};
+use crate::process::MediaMetadata;
 
 pub struct AppState {
-    pub db: Mutex<Database>,
+    pub db: Arc<Mutex<Database>>,
+    pub media: MediaService,
 }
 
 fn string_param<'a>(envelope: &'a Envelope<Value>, key: &str) -> Result<&'a str, RpcError> {
@@ -206,6 +210,125 @@ pub fn settings_set(state: State<'_, AppState>, envelope: Envelope<Value>) -> Re
         .and_then(Value::as_str)
         .ok_or_else(|| RpcError::invalid_input("Missing value_json"))?;
     lock_db(&state)?.set_setting(key, value)
+}
+
+fn string_list_param(envelope: &Envelope<Value>, key: &str) -> Result<Vec<String>, RpcError> {
+    envelope
+        .payload
+        .get(key)
+        .and_then(Value::as_array)
+        .ok_or_else(|| RpcError::invalid_input("Missing required array parameter"))?
+        .iter()
+        .map(|v| {
+            v.as_str()
+                .map(String::from)
+                .ok_or_else(|| RpcError::invalid_input("Invalid path in array"))
+        })
+        .collect()
+}
+
+#[tauri::command]
+pub fn media_import(
+    state: State<'_, AppState>,
+    envelope: Envelope<Value>,
+) -> Result<Vec<String>, RpcError> {
+    check(&envelope)?;
+    let project_id = string_param(&envelope, "project_id")?;
+    let paths = string_list_param(&envelope, "paths")?;
+    let mode = envelope
+        .payload
+        .get("import_mode")
+        .and_then(Value::as_str)
+        .unwrap_or("copy");
+    state.media.import_assets(project_id, &paths, mode)
+}
+
+#[tauri::command]
+pub fn media_list(
+    state: State<'_, AppState>,
+    envelope: Envelope<Value>,
+) -> Result<Vec<NativeAsset>, RpcError> {
+    check(&envelope)?;
+    state
+        .media
+        .list_assets(string_param(&envelope, "project_id")?)
+}
+
+#[tauri::command]
+pub fn media_jobs(
+    state: State<'_, AppState>,
+    envelope: Envelope<Value>,
+) -> Result<Vec<MediaJob>, RpcError> {
+    check(&envelope)?;
+    state
+        .media
+        .list_jobs(string_param(&envelope, "project_id")?)
+}
+
+#[tauri::command]
+pub fn media_job_cancel(
+    state: State<'_, AppState>,
+    envelope: Envelope<Value>,
+) -> Result<(), RpcError> {
+    check(&envelope)?;
+    state.media.cancel_job(string_param(&envelope, "job_id")?)
+}
+
+#[tauri::command]
+pub fn media_job_retry(
+    state: State<'_, AppState>,
+    envelope: Envelope<Value>,
+) -> Result<(), RpcError> {
+    check(&envelope)?;
+    state.media.retry_job(string_param(&envelope, "job_id")?)
+}
+
+#[tauri::command]
+pub fn media_relink(
+    state: State<'_, AppState>,
+    envelope: Envelope<Value>,
+) -> Result<NativeAsset, RpcError> {
+    check(&envelope)?;
+    let asset_id = string_param(&envelope, "asset_id")?;
+    state
+        .media
+        .relink_asset(asset_id, string_param(&envelope, "new_path")?)
+}
+
+#[tauri::command]
+pub fn media_remove(state: State<'_, AppState>, envelope: Envelope<Value>) -> Result<(), RpcError> {
+    check(&envelope)?;
+    state
+        .media
+        .remove_asset(string_param(&envelope, "asset_id")?)
+}
+
+#[tauri::command]
+pub fn media_thumbnail(
+    state: State<'_, AppState>,
+    envelope: Envelope<Value>,
+) -> Result<Option<String>, RpcError> {
+    check(&envelope)?;
+    state
+        .media
+        .thumbnail_data(string_param(&envelope, "asset_id")?)
+}
+
+#[tauri::command]
+pub fn media_waveform(
+    state: State<'_, AppState>,
+    envelope: Envelope<Value>,
+) -> Result<Option<Value>, RpcError> {
+    check(&envelope)?;
+    state
+        .media
+        .waveform_peaks(string_param(&envelope, "asset_id")?)
+}
+
+#[tauri::command]
+pub fn media_probe(envelope: Envelope<Value>) -> Result<MediaMetadata, RpcError> {
+    check(&envelope)?;
+    crate::process::probe_media(Path::new(string_param(&envelope, "path")?))
 }
 
 fn ffmpeg_on_path() -> bool {

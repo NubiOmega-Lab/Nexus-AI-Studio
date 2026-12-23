@@ -2,7 +2,7 @@
 
 Updated: 2026-12-22
 Scope of this update: **UI implementation phase (v1.3 approved visual system)** on Windows.
-Status: **UI implemented, built, launched and visually verified on Windows; Milestones 0 (Tauri 2/Rust shell) and 1 (SQLite project persistence & recovery) passed.** Native media, render, provider, timeline engine and agent services remain unimplemented (see "Outstanding work").
+Status: **UI implemented, built, launched and visually verified on Windows; Milestones 0 (Tauri 2/Rust shell), 1 (SQLite persistence & recovery) and 2 (real media ingest/FFprobe/thumbnail/proxy/waveform) passed.** Native render, preview playback, provider, timeline command engine and agent services remain unimplemented (see "Outstanding work").
 
 ## 1. Starting condition (audit)
 
@@ -145,11 +145,39 @@ Screenshots: `docs/screenshots/tauri-m1-before-create.png`, `tauri-m1-after-crea
 
 **Milestone 1 exit gate: PASSED.** Create → close → reopen persists project and settings; interrupted/corrupt manifest recovery restores last valid checkpoint; Unicode and space paths verified; migrations repeatable. Remaining for later milestones: timeline command engine wired to native DB, real media/render/providers. Note: active UI activity feed is still in-memory (not part of M1 gate); autosave checkpoints are written by the native service every 10 seconds.
 
+## 3d. Milestone 2 — Real media ingest, metadata, thumbnail, proxy & waveform (2026-12-23, TDD)
+
+**Pre-implementation audit:** `git status --short --branch` clean on `feat/nexus-foundation`; checkpoints `ae6a58a` (UI), `da921a1` (M0), `a2fd587` (M1) verified; baseline `npm run verify` (66 TS), `cargo test` (13 Rust), `npx playwright test` (22 E2E) all exit 0; migrations 0001–0002, typed IPC envelope, `projectService`, `Asset` model and Editor bin inspected; existing contracts preserved.
+
+Implementation:
+- `migrations/0003_media_assets.sql` (additive `ALTER TABLE assets` + `media_jobs`; old migrations untouched).
+- `src-tauri/src/process.rs`: argument-array-only `Command` manager (`run_with_timeout`) with bounded stdout/stderr, timeout, cooperative cancel and error classification (`MissingBinary`, `Timeout`, `Cancelled`, `ProcessFailed`, `Io`); `probe_media` parses real FFprobe JSON (container, duration, codecs, dimensions, rational FPS, pixel format, sample rate, channels, size, streams) and rejects malformed/unsupported inputs.
+- `src-tauri/src/media.rs`: `MediaService` with per-file background threads (never on UI thread), job lifecycle `queued → probing → thumbnail → proxy/waveform → validating → completed/failed/cancelled`, persistent `media_jobs` rows with job ID + correlation ID, cancel/retry, Copy to Project (default) and Reference Original, SHA-256 checksums, atomic temp+rename outputs, verified proxy via FFprobe, 320px JPEG thumbnails (with short-file fallback), 960px H.264/AAC documented proxy preset (`ultrafast`/CRF 28), 256-bin audio waveform cache; missing referenced original detection and relink; remove asset with confirmation semantics and never deleting referenced originals.
+- 10 typed IPC commands (`media_import`, `media_list`, `media_jobs`, `media_job_cancel`, `media_job_retry`, `media_relink`, `media_remove`, `media_thumbnail`, `media_waveform`, `media_probe`) plus native dialog capability `dialog:default` (no broad fs/shell/http).
+- Frontend `src/services/mediaService.ts` and `src/modules/NativeMediaBin.tsx`: native Windows file picker for MVP extensions, import mode selector, search/type filter, real thumbnails, real waveform bars (bin and timeline), stage/progress display, cancel/retry, missing-media relink, remove with `ConfirmDialog`; browser preview keeps isolated mock implementation labeled "Browser preview · mock media metadata".
+
+TDD evidence (Windows):
+
+| Command | Result | Exit code |
+|---|---|---|
+| `src-tauri/tests/media_pipeline.rs` (RED → GREEN) + `cargo test` | **17 Rust tests pass**: real FFprobe metadata, corrupt rejection, timeout/cancel/missing binary, batch import (3 valid + 1 corrupt isolated), real thumbnail/proxy/waveform generated, PNG classified as `image` without proxy, reference missing + relink, all M0/M1 tests still pass | 0 |
+| `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` | Clean | 0 |
+| `tests/unit/media-service.test.ts` (RED → GREEN) + `cmd /c npm run verify` | **17 test files / 68 TS tests pass**, Vite build OK | 0 |
+| `cmd /c npx playwright test` | **22 E2E pass**, 0 axe WCAG AA violations | 0 |
+| `cmd /c npm run tauri:build` | NSIS unsigned preview `NEXUS AI Video Studio_1.3.0_x64-setup.exe` (2.85 MiB), SHA-256 `97D10818611C7370B0FEF5DD046FB5A5B76C7A80816F402573589C2FE3ECD539` | 0 |
+| `python scripts/tauri_m2_smoke.py` | Real desktop window + native Windows file picker: imported `sample clip.mp4`, `sample audio.wav`, `sample image.png`; SQLite confirmed `completed` with 64-char checksums, real JPEG thumbnail, verified MP4 proxy for video only, 256-bin waveform JSON for audio; UI screenshot reviewed | 0 |
+
+Screenshots: `docs/screenshots/tauri-m2-editor-before-import.png`, `tauri-m2-editor-after-import.png` (reviewed visually; v1.3 palette preserved, real thumbnails and waveform visible).
+
+**Regression found and fixed by TDD:** single-frame PNG was initially classified as `video` and received an unnecessary MP4 proxy; added still-image classification by codec/container and regression assertion (`media_type == "image"`, `proxy_path.is_none()`), verified both in Rust tests and the rebuilt Windows app.
+
+**Milestone 2 exit gate: PASSED.** Real file picker import, FFprobe metadata, checksums, thumbnails, verified proxy, waveform, progress/error/cancel/retry states, missing-media relink and safe remove are implemented and verified on Windows; browser preview remains isolated. Progress is currently delivered via persistent job polling rather than Tauri event streaming (documented limitation).
+
 ## 4. Honest scope limits of this phase
 
-The following interactions currently run against a **typed local UI state/service boundary** (`src/state/store.tsx`) with clearly labeled demo fixtures in dev mode; they are **not** backed by native SQLite/FFmpeg/provider implementations yet (only `app_info`/`app_health` are live Rust IPC commands):
-- Media import registers typed asset metadata and timeline insertion; no FFprobe probing, proxies, thumbnails or waveform decoding from real files.
-- Preview monitor and source player are neutral placeholders (no decoded video playback).
+The following interactions currently run against a **typed local UI state/service boundary** (`src/state/store.tsx`) with clearly labeled demo fixtures in dev mode; they are **not** backed by native SQLite/FFmpeg/provider implementations yet (live Rust IPC commands now cover `app_*`, `project_*`, `settings_*` and `media_*`):
+- Media import, probing, thumbnails, verified proxy and waveform are real native operations (Milestone 2). Timeline insertion uses typed UI state; persistent native timeline command engine arrives in Milestone 3.
+- Preview monitor and source player are neutral placeholders (no decoded video playback of the proxy yet; proxy files exist on disk).
 - Render queue, cancellation and FFprobe verification states are simulated typed state transitions; no real MP4 render occurs yet.
 - Gemini TTS generation is gated by a provider configuration flag and produces typed segment metadata; no live API call or audio synthesis occurs.
 - Clipper candidates use typed fixtures (editorial score estimates, not virality predictions); no transcription/scene detection runs.
@@ -159,7 +187,7 @@ The following interactions currently run against a **typed local UI state/servic
 ## 5. Outstanding work (next phases)
 
 1. **Milestone 0 (done):** Tauri 2 shell + Rust workspace + typed IPC gateway, least-privilege capabilities, CI and unsigned NSIS preview installer verified above. Remaining foundation work: installer/signing for public release, structured persistent audit/log files and clean-machine install testing (Milestone 12).
-2. **Milestone 1 (done) + Milestone 2 (next):** SQLite migrations, project manifest/persistence, autosave/recovery verified above. Next: safe media import with FFprobe, proxies, thumbnails and waveform extraction.
+2. **Milestones 1 & 2 (done):** SQLite persistence/recovery and real media ingest (FFprobe, checksums, thumbnails, verified proxy, waveform, relink) verified above.
 3. **Phase 3–4:** Native timeline command gateway with revision validation and undo/redo serialization; proxy playback; FFmpeg process manager (argument arrays, cancellation, atomic output, FFprobe verification).
 4. **Phase 5–6:** Real template instantiation/slot validation; uploaded audio processing; Gemini TTS adapter verified against current official API docs.
 5. **Phase 7–8:** Provider Hub adapters with Windows Credential Manager/DPAPI secrets; typed editing plan validation; transcription/scene detection and vertical crop export for Clipper.

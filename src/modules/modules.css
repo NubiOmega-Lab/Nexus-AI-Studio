@@ -271,6 +271,25 @@
 .nx-runtime-info { display: flex; flex-direction: column; gap: 3px; padding: var(--nx-space-3); background: var(--nx-surface-2); border: 1px solid var(--nx-border-subtle); border-radius: var(--nx-radius-sm); }
 .nx-runtime-info strong { font-size: 12.5px; }
 
+/* Native media bin (Milestone 2) */
+
+.nx-native-bin { display: flex; flex-direction: column; gap: var(--nx-space-2); min-height: 0; flex: 1; padding: 0 var(--nx-space-2) var(--nx-space-2); }
+.nx-bin-preview-hint { padding: 0 var(--nx-space-2); }
+.nx-bin-native-controls { display: flex; flex-direction: column; gap: var(--nx-space-1); }
+.nx-bin-mode, .nx-bin-kind { min-height: 28px; font-size: 11.5px; }
+.nx-bin-kind { width: 78px; }
+.nx-bin-error { display: flex; align-items: center; gap: var(--nx-space-2); padding: var(--nx-space-2); background: var(--nx-surface-2); border: 1px solid var(--nx-clip-text-border); border-radius: var(--nx-radius-sm); color: var(--nx-danger-text); font-size: 11px; }
+.nx-bin-error span { flex: 1; }
+.nx-bin-jobs { display: flex; flex-direction: column; gap: var(--nx-space-1); padding: var(--nx-space-2); background: var(--nx-surface-2); border: 1px solid var(--nx-border-subtle); border-radius: var(--nx-radius-sm); }
+.nx-bin-job { display: flex; flex-direction: column; gap: var(--nx-space-1); }
+.nx-bin-job-head { display: flex; align-items: center; justify-content: space-between; }
+.nx-bin-item--native { align-items: flex-start; }
+.nx-bin-thumb img { width: 100%; height: 100%; object-fit: cover; border-radius: var(--nx-radius-sm); }
+.nx-bin-peaks { display: flex; align-items: flex-end; gap: 1px; height: 16px; width: 100%; margin-top: 2px; }
+.nx-bin-peaks i { display: block; flex: 1; background: var(--nx-waveform-narration); min-width: 1px; }
+.nx-bin-badges { display: flex; flex-wrap: wrap; gap: var(--nx-space-1); margin-top: 3px; }
+.nx-bin-item-actions { display: flex; flex-wrap: wrap; gap: 2px; justify-content: flex-end; max-width: 62px; }
+
 /* App shell assistant pane and toasts */
 
 .nx-assistant { display: flex; flex-direction: column; gap: var(--nx-space-5); }

@@ -33,6 +33,12 @@ impl std::fmt::Display for RpcError {
 
 impl std::error::Error for RpcError {}
 
+impl From<std::io::Error> for RpcError {
+    fn from(_: std::io::Error) -> Self {
+        Self::internal("I/O error")
+    }
+}
+
 impl RpcError {
     pub fn invalid_input(msg: &str) -> Self {
         Self {

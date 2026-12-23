@@ -54,6 +54,7 @@ export type Action =
   | { type: 'native/projectDelete'; projectId: string }
   | { type: 'native/settings'; settings: Partial<AppState['settings']> }
   | { type: 'native/error'; message: string }
+  | { type: 'native/assets'; assets: Asset[] }
   | { type: 'dialogs/openCreateProject' }
   | { type: 'dialogs/closeCreateProject' }
   | { type: 'toast/dismiss'; id: string };
@@ -378,6 +379,8 @@ export function reducer(state: AppState, action: Action): AppState {
       return { ...state, settings: { ...state.settings, ...action.settings } };
     case 'native/error':
       return { ...state, toasts: toast(state, action.message, 'warning') };
+    case 'native/assets':
+      return { ...state, assets: action.assets };
     case 'dialogs/openCreateProject':
       return { ...state, createProjectDialog: true };
     case 'dialogs/closeCreateProject':

@@ -24,6 +24,15 @@ export interface Asset {
   codec?: string;
   importedAt: string;
   path: string;
+  fpsNum?: number;
+  importMode?: 'copy' | 'reference';
+  processingStatus?: string;
+  checksum?: string;
+  missing?: boolean;
+  errorCode?: string | null;
+  originalPath?: string;
+  thumbnailData?: string | null;
+  waveformPeaks?: number[] | null;
 }
 
 export type TrackKind = 'video' | 'audio' | 'text' | 'overlay';

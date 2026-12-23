@@ -18,7 +18,14 @@ fn migrations_are_repeatable_and_foreign_keys_are_enforced() {
     let dir = temp_dir("migrations");
     let mut db = Database::open(&dir).unwrap();
     let first = db.migrate().unwrap();
-    assert_eq!(first, vec!["0001_initial_schema.sql", "0002_recovery.sql"]);
+    assert_eq!(
+        first,
+        vec![
+            "0001_initial_schema.sql",
+            "0002_recovery.sql",
+            "0003_media_assets.sql"
+        ]
+    );
     let second = db.migrate().unwrap();
     assert!(second.is_empty());
     assert_eq!(db.foreign_keys_enabled().unwrap(), 1);

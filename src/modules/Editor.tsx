@@ -8,7 +8,9 @@ import { EmptyState } from '../components/EmptyState';
 import { InspectorPanel } from '../components/InspectorPanel';
 import { StatusBadge } from '../components/StatusBadge';
 import { Tabs } from '../components/Tabs';
+import { isTauriRuntime } from '../services/bridge';
 import { useStore } from '../state/store';
+import { NativeMediaBin } from './NativeMediaBin';
 import type { Clip, TrackKind } from '../types/domain';
 import { formatTimecode, ticksFromSeconds } from '../utils/time';
 
@@ -39,6 +41,7 @@ export function Editor() {
   const activeProject = state.projects.find((p) => p.id === state.activeProjectId);
   const selectedClip = tl.clips.find((c) => c.id === tl.selectedClipId) ?? null;
   const fps = tl.fps;
+  const native = isTauriRuntime();
 
   const sequenceDuration = useMemo(() => {
     const maxClipEnd = tl.clips.reduce((max, c) => Math.max(max, c.startTick + c.durationTicks), 0);
@@ -133,6 +136,11 @@ export function Editor() {
       <div className="nx-editor-workspace">
         <section className="nx-editor-bin" aria-label="Asset bin">
           <Tabs items={BIN_TABS} value={binTab} onChange={(id) => { setBinTab(id); setQuery(''); }} label="Asset bins" variant="surface" />
+          {binTab === 'media' && native && activeProject ? (
+            <NativeMediaBin projectId={activeProject.id} fps={fps} />
+          ) : (
+          <>
+          {binTab === 'media' && !native && <p className="nx-field-hint nx-bin-preview-hint">Browser preview · mock media metadata</p>}
           <div className="nx-bin-tools">
             <div className="nx-search">
               <Search size={14} aria-hidden="true" />
@@ -178,6 +186,8 @@ export function Editor() {
                 ))
             )}
           </div>
+          </>
+          )}
         </section>
 
         <section className="nx-timeline" aria-label="Multitrack timeline">
@@ -231,7 +241,7 @@ export function Editor() {
                     </div>
                     <div className="nx-track-lane" style={{ width: `${totalWidth}px` }} data-kind={track.kind as TrackKind}>
                       {trackClips.map((clip) => (
-                        <ClipBlock key={clip.id} clip={clip} zoom={zoomPxPerSec} fps={fps} selected={clip.id === tl.selectedClipId} waveformTone={/music|bed/i.test(track.name) ? 'music' : 'narration'} onSelect={() => dispatch({ type: 'timeline/selectClip', clipId: clip.id })} />
+                        <ClipBlock key={clip.id} clip={clip} zoom={zoomPxPerSec} fps={fps} selected={clip.id === tl.selectedClipId} waveformTone={/music|bed/i.test(track.name) ? 'music' : 'narration'} peaks={state.assets.find((a) => a.id === clip.assetId)?.waveformPeaks} onSelect={() => dispatch({ type: 'timeline/selectClip', clipId: clip.id })} />
                       ))}
                     </div>
                   </div>
@@ -296,7 +306,7 @@ export function Editor() {
   );
 }
 
-function ClipBlock({ clip, zoom, fps, selected, waveformTone, onSelect }: { clip: Clip; zoom: number; fps: number; selected: boolean; waveformTone: 'narration' | 'music'; onSelect: () => void }) {
+function ClipBlock({ clip, zoom, fps, selected, waveformTone, peaks, onSelect }: { clip: Clip; zoom: number; fps: number; selected: boolean; waveformTone: 'narration' | 'music'; peaks?: number[] | null; onSelect: () => void }) {
   return (
     <button
       type="button"
@@ -310,7 +320,9 @@ function ClipBlock({ clip, zoom, fps, selected, waveformTone, onSelect }: { clip
       <span className="nx-clip-title">{clip.label ?? clip.name}</span>
       {clip.kind === 'audio' && (
         <span className="nx-waveform" data-waveform={waveformTone} aria-hidden="true">
-          {Array.from({ length: 18 }, (_, i) => <i key={i} style={{ height: `${25 + ((i * 37) % 65)}%` }} />)}
+          {peaks && peaks.length > 0
+            ? peaks.filter((_, i) => i % Math.max(1, Math.floor(peaks.length / 18)) === 0).slice(0, 18).map((p, i) => <i key={i} style={{ height: `${Math.max(10, Math.round(p * 100))}%` }} />)
+            : Array.from({ length: 18 }, (_, i) => <i key={i} style={{ height: `${25 + ((i * 37) % 65)}%` }} />)}
         </span>
       )}
     </button>

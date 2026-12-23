@@ -14,7 +14,7 @@ use crate::path_policy::ensure_within_base;
 
 static CLOCK_SEQ: AtomicU64 = AtomicU64::new(0);
 
-const MIGRATIONS: [(&str, &str); 2] = [
+const MIGRATIONS: [(&str, &str); 3] = [
     (
         "0001_initial_schema.sql",
         include_str!("../../migrations/0001_initial_schema.sql"),
@@ -22,6 +22,10 @@ const MIGRATIONS: [(&str, &str); 2] = [
     (
         "0002_recovery.sql",
         include_str!("../../migrations/0002_recovery.sql"),
+    ),
+    (
+        "0003_media_assets.sql",
+        include_str!("../../migrations/0003_media_assets.sql"),
     ),
 ];
 
@@ -39,7 +43,7 @@ pub struct Database {
     base: PathBuf,
 }
 
-fn now_utc() -> String {
+pub(crate) fn now_utc() -> String {
     chrono_like_utc()
 }
 
@@ -110,7 +114,7 @@ fn validate_settings_json(raw: &str) -> Result<(), RpcError> {
     Ok(())
 }
 
-fn write_atomic(path: &Path, contents: &[u8]) -> Result<(), RpcError> {
+pub(crate) fn write_atomic(path: &Path, contents: &[u8]) -> Result<(), RpcError> {
     let tmp = path.with_extension(format!("tmp-{}", Uuid::new_v4().simple()));
     fs::write(&tmp, contents).map_err(|_| RpcError::internal("Cannot write temporary file"))?;
     fs::rename(&tmp, path).map_err(|_| RpcError::internal("Cannot commit file atomically"))?;
@@ -186,6 +190,10 @@ impl Database {
         Ok(applied)
     }
 
+    pub(crate) fn connection(&self) -> &Connection {
+        &self.conn
+    }
+
     pub fn foreign_keys_enabled(&self) -> Result<i64, RpcError> {
         self.conn
             .query_row("PRAGMA foreign_keys", [], |r| r.get(0))
@@ -244,7 +252,7 @@ impl Database {
             .map_err(|_| RpcError::internal("Query failed"))
     }
 
-    fn get_project(&self, id: &str) -> Result<ProjectRecord, RpcError> {
+    pub(crate) fn get_project(&self, id: &str) -> Result<ProjectRecord, RpcError> {
         self.conn
             .query_row(
                 "SELECT id, name, root_path, manifest_version, settings_json, created_at, updated_at FROM projects WHERE id = ?1",
@@ -256,7 +264,7 @@ impl Database {
             .ok_or_else(|| RpcError::invalid_input("Project not found"))
     }
 
-    fn sequences_for(&self, project_id: &str) -> Result<Vec<SequenceRecord>, RpcError> {
+    pub(crate) fn sequences_for(&self, project_id: &str) -> Result<Vec<SequenceRecord>, RpcError> {
         let mut stmt = self.conn
             .prepare("SELECT id, project_id, name, width, height, fps_num, fps_den, timebase, duration_ticks FROM sequences WHERE project_id = ?1 ORDER BY id")
             .map_err(|_| RpcError::internal("Query failed"))?;

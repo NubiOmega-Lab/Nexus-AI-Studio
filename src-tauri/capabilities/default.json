@@ -3,5 +3,5 @@
   "identifier": "default",
   "description": "Least-privilege core window permissions; no broad filesystem, shell or network access",
   "windows": ["main"],
-  "permissions": ["core:default"]
+  "permissions": ["core:default", "dialog:default"]
 }
