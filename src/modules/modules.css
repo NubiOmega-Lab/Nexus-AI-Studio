@@ -268,6 +268,8 @@
 .nx-security-note ul { margin: var(--nx-space-2) 0 0; padding-left: var(--nx-space-5); color: var(--nx-text-secondary); font-size: 12px; display: flex; flex-direction: column; gap: 4px; }
 .nx-danger-zone { display: flex; align-items: center; justify-content: space-between; gap: var(--nx-space-3); margin-top: var(--nx-space-5); padding-top: var(--nx-space-4); border-top: 1px solid var(--nx-border-subtle); flex-wrap: wrap; }
 .nx-danger-zone p { margin-top: 2px; }
+.nx-runtime-info { display: flex; flex-direction: column; gap: 3px; padding: var(--nx-space-3); background: var(--nx-surface-2); border: 1px solid var(--nx-border-subtle); border-radius: var(--nx-radius-sm); }
+.nx-runtime-info strong { font-size: 12.5px; }
 
 /* App shell assistant pane and toasts */
 

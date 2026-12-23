@@ -33,6 +33,17 @@ The archive was extracted to root; it contains documentation, migrations and sch
 
 Not installed at audit time: Playwright browser binaries (to be installed during test setup).
 
+## 5. Native desktop follow-up audit (2026-12-23)
+
+| Prerequisite | Observed |
+|---|---|
+| crates.io access | `cargo search tauri --limit 1` succeeded; 377 crates locked and downloaded |
+| Tauri stable | `tauri 2.13.1`, `tauri-build 2.8.1` (rust-version 1.92 <= installed 1.100.1) |
+| MSVC linker | `C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Tools\MSVC\14.44.35207\bin\Hostx64\x64\link.exe` present; active Rust target `x86_64-pc-windows-msvc` |
+| WebView2 Runtime | present (`C:\Program Files (x86)\Microsoft\EdgeWebView\Application`) |
+| `@tauri-apps/api` / `@tauri-apps/cli` | 2.13.0 / 2.13.1 pinned in `package.json` |
+| Windows CI | `.github/workflows/windows-ci.yml` added |
+
 ## 3. Architectural approach for this UI phase
 
 - **UI stack:** React 19 + TypeScript (strict) + Vite 7, no heavy UI framework (per `UI_DESIGN_SYSTEM.md` §7.5). Icons: `lucide-react` (consistent 16–20 px outline family, MIT). Testing: Vitest + Testing Library + jsdom + Playwright + axe-core.

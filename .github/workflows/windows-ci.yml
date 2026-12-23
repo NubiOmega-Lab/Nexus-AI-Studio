@@ -1,0 +1,46 @@
+name: Windows CI
+
+on:
+  push:
+    branches: [feat/nexus-foundation, main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  verify:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - name: Install frontend dependencies
+        run: npm ci
+      - name: Frontend typecheck, unit tests and build
+        run: npm run verify
+      - name: E2E, responsive and WCAG AA checks
+        run: npx playwright test
+        env:
+          NO_COLOR: '1'
+      - name: Rust formatting
+        run: npm run rust:fmt
+      - name: Rust clippy
+        run: npm run rust:clippy
+      - name: Rust unit tests
+        run: npm run rust:test
+      - name: Tauri desktop build
+        run: npm run tauri:build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nexus-windows-verify
+          path: |
+            docs/screenshots
+            src-tauri/target/release/bundle/nsis
+          if-no-files-found: warn

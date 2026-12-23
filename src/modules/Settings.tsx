@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { KeyRound, ShieldCheck } from 'lucide-react';
 import { Button } from '../components/Button';
 import { ConfirmDialog } from '../components/ConfirmDialog';
@@ -7,13 +7,23 @@ import { Panel } from '../components/Panel';
 import { SectionHeader } from '../components/SectionHeader';
 import { StatusBadge } from '../components/StatusBadge';
 import { Tabs } from '../components/Tabs';
+import { nativeService } from '../services/nativeService';
+import type { HealthResult } from '../services/contracts';
 import { useStore } from '../state/store';
 
 export function Settings() {
   const { state, dispatch } = useStore();
   const [tab, setTab] = useState('general');
   const [confirmReset, setConfirmReset] = useState(false);
+  const [health, setHealth] = useState<HealthResult | null>(null);
+  const runtimeInfo = nativeService.runtimeInfo();
   const s = state.settings;
+
+  useEffect(() => {
+    let active = true;
+    nativeService.healthCheck().then((result) => { if (active) setHealth(result); }).catch(() => { if (active) setHealth(null); });
+    return () => { active = false; };
+  }, []);
 
   return (
     <div className="nx-module">
@@ -55,6 +65,11 @@ export function Settings() {
               <input type="checkbox" aria-label="Show demo workspace badge" checked={s.showDemoBadge} onChange={(e) => dispatch({ type: 'settings/update', patch: { showDemoBadge: e.target.checked } })} />
               <span><strong>Show demo workspace badge</strong><small>Label typed demo fixtures used for UI verification</small></span>
             </label>
+            <div className="nx-runtime-info" role="region" aria-label="Native runtime">
+              <strong>Native runtime</strong>
+              <span className="nx-meta nx-tabular">{runtimeInfo.runtime === 'tauri' ? 'Tauri 2 · Rust core' : 'Web preview'} · IPC schema {runtimeInfo.schema_version}</span>
+              <span className="nx-meta">Health: {health ? `${health.status} · FFmpeg on PATH: ${health.ffmpeg_available ? 'yes' : 'no'}` : 'checking…'}</span>
+            </div>
           </div>
         </Panel>
       )}
